@@ -1,0 +1,357 @@
+import { detectionOptionsFromSettings } from '../detection-config';
+import { EntityMap } from '../entity-map';
+import {
+  classifyUploadFile,
+  encodeText,
+  parseDocument,
+  rebuildDocument,
+  sanitizeDocument,
+  sanitizeFilenamePart,
+  scanSegmentsFor,
+  verifyEquivalence,
+  type DecodedText,
+  type DetectPiiFn,
+  type FileFormat,
+  type ParsedDocument,
+  type Segment,
+  type SegmentReplacement,
+  type SegmentSpan,
+  type UnsupportedFileReason,
+  type WindowDetection,
+} from '../file-formats';
+import type { IdentityRecord, IdentityVaultData, ReplacementMode } from '../identity-vault';
+import type {
+  CancelDetectionRequest,
+  DetectPiiRequest,
+  DetectionCanceledResponse,
+  PiiResultResponse,
+  Settings,
+} from '../message-types';
+import { resolveText } from '../placeholder-resolver';
+import type { StoredEntityMap } from '../storage';
+
+/** A supported text file, decoded and parsed, ready to scan. */
+export interface PreparedFile {
+  name: string;
+  mimeType: string;
+  lastModified: number;
+  format: FileFormat;
+  decoded: DecodedText;
+  doc: ParsedDocument;
+  /** The document's segments, then the file name's. What `scanDocument` is given. */
+  segments: Segment[];
+  filenameSegmentIndex: number | null;
+}
+
+export type PrepareResult =
+  | { kind: 'ready'; file: PreparedFile }
+  | { kind: 'image' }
+  | { kind: 'unsupported'; reason: UnsupportedFileReason };
+
+export interface FileLike {
+  name: string;
+  type: string;
+  size: number;
+  lastModified: number;
+}
+
+/** Read a file's bytes. `Blob.arrayBuffer` where it exists, `FileReader` where it does not. */
+export function readFileBytes(file: Blob): Promise<Uint8Array> {
+  if (typeof file.arrayBuffer === 'function') {
+    return file.arrayBuffer().then((buffer) => new Uint8Array(buffer));
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
+    reader.onerror = () => reject(reader.error ?? new Error('The file could not be read.'));
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+/**
+ * Classify, decode and parse one file. The bytes never leave the caller's
+ * context; only projection text is later sent for detection.
+ */
+export function prepareFileFromBytes(file: FileLike, bytes: Uint8Array): PrepareResult {
+  const classified = classifyUploadFile(file, bytes);
+  if (classified.kind === 'image') return { kind: 'image' };
+  if (classified.kind === 'unsupported') return classified;
+  if (!classified.decoded) return { kind: 'unsupported', reason: 'encoding' };
+
+  const doc = parseDocument(classified.format, classified.decoded.text);
+  const { segments, filenameSegmentIndex } = scanSegmentsFor(doc, file.name);
+  return {
+    kind: 'ready',
+    file: {
+      name: file.name,
+      mimeType: file.type,
+      lastModified: file.lastModified,
+      format: classified.format,
+      decoded: classified.decoded,
+      doc,
+      segments,
+      filenameSegmentIndex,
+    },
+  };
+}
+
+export async function prepareFile(file: File): Promise<PrepareResult> {
+  // Decide by name and size before reading: an image or an oversized file is
+  // never loaded into memory here.
+  const early = classifyUploadFile(file);
+  if (early.kind === 'image') return { kind: 'image' };
+  if (early.kind === 'unsupported') return early;
+  return prepareFileFromBytes(file, await readFileBytes(file));
+}
+
+let requestCounter = 0;
+
+/**
+ * A `DetectPiiFn` that sends one `DETECT_PII` per window through the
+ * extension's existing message path, with its own request id, and cancels the
+ * request in flight when the signal aborts.
+ *
+ * A failed detection is reported two ways, depending on where it failed: the
+ * offscreen document answers with `payload.error`, the service worker with a
+ * top-level `error`. Both are read, so neither is mistaken for "no spans".
+ */
+export function createRuntimeDetect(getSettings: () => Settings): DetectPiiFn {
+  return async (text, signal): Promise<WindowDetection> => {
+    const requestId = `pg_file_${++requestCounter}_${Date.now()}`;
+    const request: DetectPiiRequest = {
+      type: 'DETECT_PII',
+      payload: { text, requestId, config: detectionOptionsFromSettings(getSettings()) },
+    };
+
+    const onAbort = (): void => {
+      const cancel: CancelDetectionRequest = { type: 'CANCEL_DETECTION', payload: { requestId } };
+      try {
+        void chrome.runtime.sendMessage(cancel).catch(() => undefined);
+      } catch {
+        // A stale context cannot cancel; the scan is abandoned either way.
+      }
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    try {
+      const response = (await chrome.runtime.sendMessage(request)) as
+        | PiiResultResponse
+        | DetectionCanceledResponse
+        | undefined;
+
+      if (response?.type === 'DETECTION_CANCELED') return { spans: [], canceled: true };
+      if (!response || response.type !== 'PII_RESULT' || !response.payload) {
+        return { spans: [], error: 'Invalid response from the detection pipeline.' };
+      }
+
+      const error = response.payload.error ?? (response as { error?: string }).error;
+      return {
+        spans: Array.isArray(response.payload.spans) ? response.payload.spans : [],
+        ...(typeof error === 'string' ? { error: error || 'Detection failed.' } : {}),
+        nerParticipated: response.payload.nerParticipated === true,
+      };
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
+  };
+}
+
+/** A deep copy of the vault, so a file that fails its checks leaves no records behind. */
+export function cloneVault(vault: IdentityVaultData): IdentityVaultData {
+  return typeof structuredClone === 'function'
+    ? structuredClone(vault)
+    : (JSON.parse(JSON.stringify(vault)) as IdentityVaultData);
+}
+
+export interface SanitizeContext {
+  /** The identity vault when it is on. Never mutated: a copy is worked on. */
+  vault?: IdentityVaultData;
+  defaultMode: ReplacementMode;
+  /** The conversation EntityMap. Never mutated: a copy is worked on. */
+  entityMap?: EntityMap;
+}
+
+export type SanitizedFile =
+  | {
+      ok: true;
+      text: string;
+      bytes: Uint8Array;
+      filename: string;
+      /** The copy of the vault with this file's records in it. Save it; it replaces the original. */
+      vault?: IdentityVaultData;
+      /** The copy of the EntityMap with this file's replacements in it. */
+      entityMap: EntityMap;
+      recordsCreated: IdentityRecord[];
+      typeChanged: number[];
+      formulaGuarded: number[];
+      replacedCount: number;
+      tokens: string[];
+    }
+  | { ok: false; reason: string };
+
+/**
+ * Replace the approved spans and rebuild the file, on copies of the vault and
+ * the EntityMap. The caller adopts the copies only when the result is `ok`;
+ * a file that fails its equivalence check changes nothing.
+ */
+export function sanitizePreparedFile(
+  prepared: PreparedFile,
+  approvedSpans: readonly SegmentSpan[],
+  context: SanitizeContext,
+): SanitizedFile {
+  const vault = context.vault ? cloneVault(context.vault) : undefined;
+  const entityMap = new EntityMap(context.entityMap?.toStored());
+
+  const result = sanitizeDocument(prepared.doc, prepared.segments, approvedSpans, {
+    filename: prepared.name,
+    entityMap,
+    ...(vault ? { vault: { data: vault, defaultMode: context.defaultMode } } : {}),
+  });
+  if (!result.ok) return result;
+
+  return {
+    ok: true,
+    text: result.text,
+    bytes: encodeText(result.text, prepared.decoded.encoding, prepared.decoded.bom),
+    filename: result.filename ?? prepared.name,
+    ...(vault ? { vault } : {}),
+    entityMap: result.entityMap,
+    recordsCreated: result.recordsCreated,
+    typeChanged: result.typeChanged,
+    formulaGuarded: result.formulaGuarded,
+    replacedCount: result.replacedCount,
+    tokens: result.tokens,
+  };
+}
+
+/** The output as a `File` with the original's type and timestamp. */
+export function toOutputFile(prepared: PreparedFile, sanitized: { bytes: Uint8Array; filename: string }): File {
+  return new File([sanitized.bytes as BlobPart], sanitized.filename, {
+    type: prepared.mimeType,
+    lastModified: prepared.lastModified,
+  });
+}
+
+export type RestoredFile =
+  | { ok: true; text: string; bytes: Uint8Array; filename: string; restoredSegments: number }
+  | { ok: false; reason: string };
+
+/**
+ * The reverse of sanitizing, for a file a model wrote: put originals back
+ * wherever a replacement the vault knows appears. Structured files are
+ * restored value by value and must keep their structure, as when sanitizing.
+ * A JSON number that became a string on the way out stays a string.
+ */
+export function restorePreparedFile(prepared: PreparedFile, vault: IdentityVaultData): RestoredFile {
+  // Only records whose replacement could appear somewhere in the file or its
+  // name can matter. This is a cheap pre-filter and must never be stricter
+  // than `resolveText` itself, so it looks at the decoded values (a
+  // JSON file may spell `Müller` as `Müller` and `/` as `\/`) and is
+  // loose about how a model rewrote a placeholder: case, brackets, and the
+  // separator before the number are all ignored.
+  const decoded = `${prepared.segments.map((segment) => segment.value).join('\n')}\n${prepared.name}`.toLowerCase();
+  const collapsed = decoded.replace(/[\s_\-[\]]+/g, '');
+  const nameLower = prepared.name.toLowerCase();
+
+  // A synthetic value cannot always be written into a file name as it is:
+  // `J/P: "Park"` went out as `J_P_ _Park_`, each character a file name may
+  // not hold replaced by an underscore. That spelling is what a file coming
+  // back carries in its name, so it is a reverse key too — for the name only.
+  const filenameAliases = new Map<IdentityRecord, string>();
+  const aliasOriginals = new Map<string, Set<string>>();
+  for (const record of vault.records) {
+    if (record.syntheticValue.length === 0) continue;
+    const alias = sanitizeFilenamePart(record.syntheticValue);
+    // Nothing but underscores and spaces would match any underscore at all.
+    if (alias === record.syntheticValue || !/[^\s_]/u.test(alias)) continue;
+    filenameAliases.set(record, alias);
+    const originals = aliasOriginals.get(alias) ?? new Set<string>();
+    originals.add(record.originalText);
+    aliasOriginals.set(alias, originals);
+  }
+
+  const relevant: IdentityVaultData = {
+    ...vault,
+    records: vault.records.filter((record) => {
+      const alias = filenameAliases.get(record);
+      return (
+        collapsed.includes(record.placeholder.toLowerCase().replace(/[\s_\-[\]]+/g, '')) ||
+        (record.syntheticValue.length > 0 && decoded.includes(record.syntheticValue.toLowerCase())) ||
+        (alias !== undefined && nameLower.includes(alias.toLowerCase()))
+      );
+    }),
+  };
+
+  // Both forms of a record are reverse keys: the placeholder, matched in the
+  // tolerant forms a model may have rewritten it to, and the synthetic value,
+  // matched literally on whole-word boundaries. Built from a plain object and
+  // not with `addExternal`, which keeps one key per original.
+  const reverse: StoredEntityMap = {};
+  for (const record of relevant.records) {
+    reverse[record.placeholder] = record.originalText;
+    if (record.syntheticValue.length > 0) reverse[record.syntheticValue] = record.originalText;
+  }
+  const entityMap = new EntityMap(reverse);
+
+  // The file name's own map adds the file-name spellings. One that two
+  // different originals share says nothing about which is meant, and one that
+  // is some record's value as written already has its meaning; neither is added.
+  const filenameReverse: StoredEntityMap = { ...reverse };
+  for (const record of relevant.records) {
+    const alias = filenameAliases.get(record);
+    if (alias === undefined || alias in reverse) continue;
+    if ((aliasOriginals.get(alias)?.size ?? 0) > 1) continue;
+    filenameReverse[alias] = record.originalText;
+  }
+  const filenameEntityMap = new EntityMap(filenameReverse);
+
+  const replacements: SegmentReplacement[] = [];
+  let restoredName = prepared.name;
+  if (relevant.records.length > 0) {
+    for (const segment of prepared.segments) {
+      if (segment.value.length === 0) continue;
+      if (segment.role === 'filename') {
+        // In a name an underscore separates words: `Jordan Park_notes`.
+        const restored = resolveText(segment.value, filenameEntityMap, { underscoreAsBoundary: true }).deAnonText;
+        if (restored === segment.value) continue;
+        const extension = prepared.name.slice(segment.value.length);
+        const stem = sanitizeFilenamePart(restored);
+        restoredName = `${/^[\s.]*$/.test(stem) ? 'file' : stem}${extension}`;
+        continue;
+      }
+      const restored = resolveText(segment.value, entityMap).deAnonText;
+      if (restored === segment.value) continue;
+      replacements.push({ segmentIndex: segment.index, value: restored });
+    }
+  }
+
+  const rebuilt = rebuildDocument(prepared.doc, replacements);
+  const equivalence = verifyEquivalence(prepared.doc, rebuilt.text, replacements);
+  if (!equivalence.ok) return { ok: false, reason: equivalence.reason };
+
+  return {
+    ok: true,
+    text: rebuilt.text,
+    bytes: encodeText(rebuilt.text, prepared.decoded.encoding, prepared.decoded.bom),
+    filename: restoredName,
+    restoredSegments: replacements.length + (restoredName !== prepared.name ? 1 : 0),
+  };
+}
+
+/** Human wording for why a file is not reviewed. */
+export function unsupportedReasonText(reason: UnsupportedFileReason | 'directory' | 'too-many'): string {
+  switch (reason) {
+    case 'oversized':
+      return 'it is larger than 1 MB';
+    case 'binary':
+      return 'it is not a text file';
+    case 'encoding':
+      return 'its text encoding is not UTF-8 or UTF-16';
+    case 'directory':
+      return 'folders are not reviewed';
+    case 'too-many':
+      return 'more than 10 files were attached at once';
+    default:
+      return 'this file type is not reviewed yet';
+  }
+}

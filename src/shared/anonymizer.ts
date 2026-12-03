@@ -1,4 +1,4 @@
-import type { PiiSpan } from './message-types';
+import type { DetectionSource, EntityType, PiiSpan } from './message-types';
 import { EntityMap } from './entity-map';
 import { byteOffsetToStringIndex } from './text-offsets';
 import {
@@ -7,6 +7,7 @@ import {
   type ReplacementMode,
   upsertEntity,
   activeReplacement,
+  normalizeKey,
 } from './identity-vault';
 
 export interface AnonymizeResult {
@@ -132,4 +133,189 @@ export function anonymizeWithVault(
   result += originalText.slice(cursor);
 
   return { text: result, entityMap, vaultData, recordsTouched };
+}
+
+/**
+ * A span addressed by UTF-16 string indices rather than UTF-8 byte offsets.
+ *
+ * The file flow converts byte offsets once, in the window they arrived in, and
+ * holds string indices from there on, so replacing k spans in an n-character
+ * text costs O(n + k) rather than the O(n·k) of converting each offset from
+ * the start of the text.
+ */
+export interface CharIndexSpan {
+  startChar: number;
+  endChar: number;
+  text: string;
+  entity_type: EntityType;
+  score: number;
+  source?: DetectionSource;
+  /**
+   * Emit the typed placeholder whatever the record's replacement mode. Used
+   * when a broken CSV or JSON file is scanned as plain text: `[TYPE_N]` holds
+   * no delimiter, quote or backslash, where a synthetic value can.
+   */
+  forcePlaceholder?: boolean;
+}
+
+/** Where one replacement landed, in both the original and the output text. */
+export interface CharIndexReplacement {
+  /** Range of the replaced span in the original text. */
+  startChar: number;
+  endChar: number;
+  /** Range of the replacement in the output text. */
+  outStart: number;
+  outEnd: number;
+  replacement: string;
+  entity_type: EntityType;
+}
+
+export interface CharIndexAnonymizeResult extends AnonymizeResult {
+  replacements: CharIndexReplacement[];
+}
+
+export interface VaultCharIndexAnonymizeResult extends VaultAnonymizeResult {
+  replacements: CharIndexReplacement[];
+  /** Records this call added to the vault, each listed once. */
+  recordsCreated: IdentityRecord[];
+}
+
+/**
+ * Vault lookups already made, keyed by entity type and normalised text. Pass
+ * one cache to every call that belongs to the same file so an identity that
+ * recurs across segments is looked up in the vault once.
+ */
+export type VaultLookupCache = Map<string, IdentityRecord>;
+
+function charIndexSpanAsPiiSpan(span: CharIndexSpan): PiiSpan {
+  return {
+    start: span.startChar,
+    end: span.endChar,
+    entity_type: span.entity_type,
+    score: span.score,
+    text: span.text,
+    source: span.source ?? 'manual',
+  };
+}
+
+/**
+ * One left-to-right splice over index spans. A span that starts before the
+ * previous one ended, or lies outside the text, is skipped rather than
+ * spliced into a garbled result.
+ */
+function spliceByCharIndex(
+  originalText: string,
+  spans: readonly CharIndexSpan[],
+  replacementFor: (span: CharIndexSpan) => string,
+): { text: string; replacements: CharIndexReplacement[] } {
+  const sorted = [...spans].sort((a, b) => a.startChar - b.startChar || a.endChar - b.endChar);
+  const parts: string[] = [];
+  const replacements: CharIndexReplacement[] = [];
+  let cursor = 0;
+  let outLength = 0;
+
+  for (const span of sorted) {
+    if (
+      span.startChar < cursor ||
+      span.endChar <= span.startChar ||
+      span.endChar > originalText.length
+    ) {
+      continue;
+    }
+
+    const before = originalText.slice(cursor, span.startChar);
+    const replacement = replacementFor(span);
+    parts.push(before, replacement);
+    outLength += before.length;
+    replacements.push({
+      startChar: span.startChar,
+      endChar: span.endChar,
+      outStart: outLength,
+      outEnd: outLength + replacement.length,
+      replacement,
+      entity_type: span.entity_type,
+    });
+    outLength += replacement.length;
+    cursor = span.endChar;
+  }
+
+  parts.push(originalText.slice(cursor));
+  return { text: parts.join(''), replacements };
+}
+
+/**
+ * Index-based counterpart of `anonymize`: the vault-less path, replacing each
+ * span with a typed placeholder from the conversation EntityMap.
+ */
+export function anonymizeByCharIndex(
+  originalText: string,
+  spans: readonly CharIndexSpan[],
+  existingMap?: EntityMap,
+): CharIndexAnonymizeResult {
+  const entityMap = existingMap || new EntityMap();
+
+  if (spans.length === 0) {
+    return { text: originalText, entityMap, replacements: [] };
+  }
+
+  const { text, replacements } = spliceByCharIndex(originalText, spans, (span) =>
+    entityMap.add(charIndexSpanAsPiiSpan(span)),
+  );
+  return { text, entityMap, replacements };
+}
+
+/**
+ * Index-based counterpart of `anonymizeWithVault`. Makes the same three calls
+ * per identity — `upsertEntity`, `activeReplacement`, `entityMap.addExternal` —
+ * but looks each distinct (type, normalised text) up in the vault once and
+ * reuses the record for its other occurrences. `recordsTouched` and
+ * `usageCount` still count every occurrence, as they do for a paste.
+ *
+ * @param cache — lookups shared with other calls for the same file.
+ */
+export function anonymizeWithVaultByCharIndex(
+  originalText: string,
+  spans: readonly CharIndexSpan[],
+  vaultData: IdentityVaultData,
+  defaultMode: ReplacementMode,
+  existingMap?: EntityMap,
+  cache: VaultLookupCache = new Map(),
+): VaultCharIndexAnonymizeResult {
+  const entityMap = existingMap || new EntityMap();
+  const recordsTouched: IdentityRecord[] = [];
+  const recordsCreated: IdentityRecord[] = [];
+
+  if (spans.length === 0) {
+    return { text: originalText, entityMap, vaultData, recordsTouched, recordsCreated, replacements: [] };
+  }
+
+  const now = Date.now();
+  const mirrored = new Set<string>();
+
+  const { text, replacements } = spliceByCharIndex(originalText, spans, (span) => {
+    const key = `${span.entity_type}\u0000${normalizeKey(span.text)}`;
+    let record = cache.get(key);
+    if (record) {
+      record.lastSeenAt = now;
+      record.usageCount += 1;
+    } else {
+      const upserted = upsertEntity(vaultData, charIndexSpanAsPiiSpan(span), now, defaultMode);
+      record = upserted.record;
+      cache.set(key, record);
+      if (upserted.created) recordsCreated.push(record);
+    }
+    recordsTouched.push(record);
+
+    const replacement = span.forcePlaceholder
+      ? record.placeholder
+      : activeReplacement(record, defaultMode);
+    const mirrorKey = `${record.id}\u0000${replacement}`;
+    if (!mirrored.has(mirrorKey)) {
+      mirrored.add(mirrorKey);
+      entityMap.addExternal(replacement, record.originalText);
+    }
+    return replacement;
+  });
+
+  return { text, entityMap, vaultData, recordsTouched, recordsCreated, replacements };
 }

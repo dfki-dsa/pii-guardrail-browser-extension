@@ -127,6 +127,170 @@ pass is that a release looks at them.
 Record any site where step 5 or 6 fires: that is adapter rot, and it ships as
 degraded protection unless the adapter is fixed first.
 
+## Experimental Document Upload & Sanitizer Checks
+
+Document upload review is experimental and off by default (see
+`docs/adr/0003-document-upload-guardrail-and-roadmap.md`). The automated
+harness (`npm run test:e2e:harness`) runs against fixture pages, not the
+sites, and cannot perform a real operating-system file drag. How each site
+wires its upload control has not been captured yet (ADR-0003, Phase 0), so
+this manual pass is the only evidence a release has about the live pages.
+Record what each site actually does, including where a step cannot work.
+
+### Synthetic test files
+
+Create these with synthetic values only:
+
+- `Alex_Rivera_contacts.csv`:
+
+  ```text
+  name,email,phone
+  Alex Rivera,alex.rivera@example.test,+1 415 555 0134
+  Sam Okafor,sam.okafor@example.test,+1 415 555 0177
+  ```
+
+- `export.json`:
+
+  ```text
+  {"owner": "Alex Rivera", "email": "alex.rivera@example.test", "customer_id": 14155550134}
+  ```
+
+- `notes.md` with one line reading `Met Alex Rivera(PM) yesterday`.
+- `clean.txt` with no personal data.
+- Any small synthetic `.pdf` and any `.png`.
+
+### With the feature off
+
+1. Confirm **Document upload review** is off in the popup's Experimental card
+   on a fresh profile.
+2. On each site, attach `Alex_Rivera_contacts.csv`. Confirm it attaches exactly
+   as without the extension: no scan, no review, no notice.
+3. Confirm paste review of text still behaves as in the steps above.
+
+### With the feature on — run on each site
+
+Switch on **Document upload review**, reload the site, and record the result
+per site.
+
+**Picker attach**
+
+1. Attach `Alex_Rivera_contacts.csv` with the site's upload button.
+2. Confirm a scanning indicator appears and the file does not show as attached
+   yet.
+3. Confirm the review opens and lists each identity once with a count. On a
+   build with Local AI, confirm the name in the file name is listed with a
+   **Filename** label and the header shows the new file name; on a model-free
+   build only the e-mail addresses and phone numbers are expected. If a column
+   heading is flagged, confirm it carries the **Column header** label.
+4. Choose **Replace and upload**. Confirm the file appears attached **exactly
+   once**, under the name the review announced.
+5. Where the site lets you open or preview the attachment, confirm it holds
+   placeholders and none of the synthetic originals.
+6. Confirm the notice reports the number of items replaced. If it instead says
+   it could not confirm the attachment, record that for this site and check by
+   eye that the file is attached once.
+7. Attach `clean.txt`. Confirm it attaches without a review and the notice says
+   no personal data was found.
+8. Attach `export.json`. If the `customer_id` number is flagged, select it and
+   confirm the review announces a number-to-text change. If it is not flagged,
+   add it with **Text the scan missed** and confirm the same. Confirm the
+   result is valid JSON and that the `owner` and `email` keys are unchanged.
+9. Attach `notes.md` and replace the name (add it by hand on a model-free
+   build). Save or inspect the result and confirm the placeholder is followed
+   by a backslash: `[PERSON_n]\(PM)`.
+
+**Drag and drop**
+
+10. Drag `Alex_Rivera_contacts.csv` from the file manager onto the composer.
+    Confirm it is held, reviewed, and attached once after **Replace and
+    upload**.
+11. Select some text on the page and drag it into the composer. Confirm that
+    dragging plain text (no file) behaves as it does without the extension.
+12. If the site has more than one drop area (for example a project-files
+    pane), drop there too and record what happens. A sanitized-copy download
+    offer instead of an attachment is acceptable; the original attaching is
+    not.
+
+**File paste**
+
+13. Copy `Alex_Rivera_contacts.csv` in the file manager and paste into the
+    composer. Confirm the file is reviewed and the composer does not receive
+    the bare file name as text.
+14. Copy cells from a spreadsheet and paste. Confirm the text goes through the
+    normal paste review and no file prompt appears for the picture of the
+    cells.
+15. Paste a screenshot. Confirm the unsupported-image prompt appears.
+
+**Unsupported files**
+
+16. Attach the `.pdf`. Confirm the prompt names the file and says it cannot be
+    reviewed, with **Upload without review** and **Cancel**.
+17. Choose **Cancel**. Confirm nothing is attached.
+18. Attach it again, choose **Upload without review**. Confirm it attaches once
+    and the notice says it was not sanitized. Confirm no wording calls it clean.
+19. Attach the `.png`. Confirm the prompt's remember option refers to images,
+    tick it, and confirm the choice appears under **Images** on the options
+    page without changing the choice for documents.
+20. Set **Documents that cannot be reviewed** to **Don't upload** on the
+    options page and confirm the `.pdf` is then refused without a prompt.
+
+**Cancel and failure**
+
+21. Attach `Alex_Rivera_contacts.csv` and press **Cancel** in the review.
+    Confirm nothing is attached, the site's drop overlay (if any) is closed,
+    and no identity was added to the vault.
+22. Attach a larger synthetic text file and press **Cancel** or Esc during the
+    scan. Confirm nothing is attached.
+23. Choose **Upload original** in a review. Confirm the unchanged file attaches
+    once and the notice says it was uploaded as it is.
+24. Attach several files at once, cancel one in its review, approve another.
+    Confirm only the approved and clean files attach, together.
+25. Press Send while a review is open. Confirm the message goes without the
+    attachment.
+
+**Detached file picker**
+
+26. Note for each site whether the upload button opens a picker that the
+    extension holds (steps 1–4 work) or one it cannot see.
+27. Where it cannot, confirm the **File not reviewed** chip appears on the page
+    after the picker opens, and record the site as "picker not reviewable" in
+    the result. This ships as a known gap for that site, with drag and drop and
+    the Document Sanitizer as the working routes.
+
+**Consoles**
+
+28. Check the page console and the service worker console across all of the
+    above. Confirm no new extension errors and that no file contents appear in
+    the logs with **Debug** enabled.
+
+### Document Sanitizer (options page) — run once
+
+1. Open the popup's Settings tab and choose **Open Document Sanitizer**.
+   Confirm the options page opens at the Document sanitizer card.
+2. Drop `Alex_Rivera_contacts.csv` on the card. Confirm the same review
+   appears, with **Download sanitized file** and no "Upload original".
+3. Download. Confirm the saved file holds placeholders, keeps its three columns
+   and three rows, and — if the name in the file name was selected — carries
+   the placeholder in its own name.
+4. Confirm the identities appear in the Vault card.
+5. Select **Restore placeholders in a file**, drop the file saved in step 3,
+   and confirm a `.restored` copy is saved whose contents match the original
+   file.
+6. Edit a copy of the sanitized file so one placeholder reads `person 1`
+   (lower case, a space, no brackets) and restore it. Confirm it is restored.
+7. Drop the `.pdf` and the `.png`. Confirm each is refused with a reason and
+   nothing is saved.
+8. With cross-session memory off, confirm the card warns that replacements
+   cannot be restored later, and that restore mode refuses to run.
+
+### Record
+
+For each site: picker held (yes / no / chip shown), drop held, file paste
+held, attachment confirmed by the extension (yes / "couldn't confirm"),
+attached exactly once (yes / no), and any step where the original reached the
+page without an explicit choice. That last one blocks the feature for the
+site.
+
 ## Local AI Release Readiness Matrix
 
 These checks are blockers for the public beta and pair with the automated

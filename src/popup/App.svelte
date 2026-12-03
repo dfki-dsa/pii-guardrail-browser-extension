@@ -82,6 +82,9 @@
           minConfidence={settings.minConfidence}
           debug={settings.debug}
           clipboardInterceptEnabled={settings.clipboardInterceptEnabled}
+          fileUploadGuardEnabled={settings.fileUploadGuardEnabled}
+          setFileUploadGuardEnabled={settings.setFileUploadGuardEnabled}
+          openDocumentSanitizer={settings.openDocumentSanitizer}
           nerModel={settings.nerModel}
           nerModelChoice={settings.nerModelChoice}
           nerModelChoices={settings.nerModelChoices}

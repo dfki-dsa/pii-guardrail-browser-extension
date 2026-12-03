@@ -100,10 +100,15 @@ export type SettingsModel = {
   clipboardInterceptEnabled: Writable<boolean>;
   /** True when detected items are replaced on paste without the review pop-up. */
   autoMode: Writable<boolean>;
+  /** Experimental: review attached documents before they reach the page. */
+  fileUploadGuardEnabled: Writable<boolean>;
   nerModel: Writable<NerModelKey>;
   nerModelChoice: Writable<string>;
   nerModelChoices: readonly NerModelChoice[];
   openOptions: () => void;
+  /** Open the standalone sanitizer on the options page. */
+  openDocumentSanitizer: () => void;
+  setFileUploadGuardEnabled: (enabled: boolean) => Promise<void>;
   openIssueReport: () => void;
   openSecurityReport: () => void;
   openPrivacySupport: () => void;
@@ -213,6 +218,7 @@ export function createAppModels(): AppModels {
   const debug = writable(false);
   const clipboardInterceptEnabled = writable(true);
   const autoMode = writable(false);
+  const fileUploadGuardEnabled = writable(false);
   const nerModel = writable<NerModelKey>('bardsai');
   const nerModelChoice = writable<string>(nerModelChoiceValue('bardsai', undefined));
 
@@ -228,6 +234,7 @@ export function createAppModels(): AppModels {
     debug.set(settings.debug);
     clipboardInterceptEnabled.set(settings.clipboardInterceptEnabled);
     autoMode.set(isAutoMode(settings));
+    fileUploadGuardEnabled.set(settings.fileUploadGuardEnabled === true);
     const normalizedModel = runtimeNerModelKey(settings.nerModel);
     nerModel.set(normalizedModel);
     nerModelChoice.set(nerModelChoiceValue(normalizedModel, settings.nerWebGpuDtype));
@@ -467,10 +474,13 @@ export function createAppModels(): AppModels {
       debug,
       clipboardInterceptEnabled,
       autoMode,
+      fileUploadGuardEnabled,
       nerModel,
       nerModelChoice,
       nerModelChoices: nerModelChoices(),
       openOptions: () => chrome.runtime.openOptionsPage(),
+      openDocumentSanitizer: () => void chrome.tabs.create({ url: `${chrome.runtime.getURL('options/options.html')}#sanitize` }),
+      setFileUploadGuardEnabled: (value) => saveAndBroadcast({ fileUploadGuardEnabled: value }),
       openIssueReport: () => openExternalUrl(PUBLIC_PROJECT_LINKS.newIssue),
       openSecurityReport: () => openExternalUrl(PUBLIC_PROJECT_LINKS.security),
       openPrivacySupport: () => openExternalUrl(PUBLIC_PROJECT_LINKS.support),
