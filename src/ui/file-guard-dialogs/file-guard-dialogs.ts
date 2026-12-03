@@ -8,6 +8,7 @@
  */
 
 import type { ThemeSetting } from '../../shared/message-types';
+import { isCoveredByLaterModal } from '../shared/modal-stack';
 
 const STYLES = `
   :host { all: initial; }
@@ -76,7 +77,15 @@ interface DialogAnswer<T extends string> {
 const DIALOG_HOST_ID = 'pg-file-guard-dialog-host';
 const NOTICE_HOST_ID = 'pg-file-guard-notice-host';
 
+/** Closes the dialog that is open, as if it had been dismissed without a choice. */
+let dismissOpenDialog: (() => void) | null = null;
+
 function showDialog<T extends string>(spec: DialogSpec<T>): Promise<DialogAnswer<T>> {
+  // One at a time. A dialog still open is answered as dismissed — which
+  // uploads nothing — rather than left behind unanswered with its Escape
+  // listener still on the document, where it would take the key meant for
+  // this one.
+  dismissOpenDialog?.();
   document.getElementById(DIALOG_HOST_ID)?.remove();
   const previousActive = document.activeElement;
 
@@ -135,10 +144,19 @@ function showDialog<T extends string>(spec: DialogSpec<T>): Promise<DialogAnswer
   dialog.appendChild(actions);
   backdrop.appendChild(dialog);
   shadow.append(style, backdrop);
+  // Enter or Space on a button here must not travel on to the document, where
+  // a paste review open behind this dialog would take Enter as "confirm".
+  // Not when another dialog has opened over this one: then the key is that
+  // dialog's, wherever focus happens to be.
+  host.addEventListener('keydown', (event) => {
+    if (!isCoveredByLaterModal(host)) event.stopPropagation();
+  });
   document.body.appendChild(host);
 
   return new Promise((resolve) => {
+    const dismiss = (): void => finish(null);
     const finish = (action: T | null): void => {
+      if (dismissOpenDialog === dismiss) dismissOpenDialog = null;
       document.removeEventListener('keydown', onKeyDown, true);
       const checked = action !== null && checkbox?.checked === true;
       host.remove();
@@ -147,8 +165,18 @@ function showDialog<T extends string>(spec: DialogSpec<T>): Promise<DialogAnswer
     };
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return;
+      // Taken off the page by something other than an answer: it has no say
+      // over a key any more, and must not keep it from whoever does.
+      if (!host.isConnected) {
+        document.removeEventListener('keydown', onKeyDown, true);
+        return;
+      }
+      // The dialog on top closes. If that is another one, opened over this,
+      // the key is left for it.
+      if (isCoveredByLaterModal(host)) return;
       event.preventDefault();
-      event.stopPropagation();
+      // This dialog only: the same Escape must not also close what is behind it.
+      event.stopImmediatePropagation();
       finish(null);
     };
 
@@ -159,6 +187,7 @@ function showDialog<T extends string>(spec: DialogSpec<T>): Promise<DialogAnswer
       if (event.target === backdrop) finish(null);
     });
     document.addEventListener('keydown', onKeyDown, true);
+    dismissOpenDialog = dismiss;
     // Focus the safe choice: the action that uploads nothing.
     (buttons.find((button) => button.dataset.action === 'cancel') ?? buttons[0])?.focus();
   });

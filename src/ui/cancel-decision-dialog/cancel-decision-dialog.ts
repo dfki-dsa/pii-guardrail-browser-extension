@@ -1,4 +1,5 @@
 import type { ThemeSetting } from '../../shared/message-types';
+import { isCoveredByLaterModal } from '../shared/modal-stack';
 
 export type CancelDecision = 'paste-original' | 'drop';
 
@@ -86,7 +87,14 @@ export class CancelDecisionDialog {
         </section>
       </div>
     `;
-    document.body.appendChild(this.host);
+    const host = this.host;
+    // Enter or Space on one of the buttons stays in this dialog; a listener
+    // on the document — a paste review's — would take Enter as "confirm".
+    // Not once another dialog has opened over this one: then keys are its.
+    host.addEventListener('keydown', (event) => {
+      if (!isCoveredByLaterModal(host)) event.stopPropagation();
+    });
+    document.body.appendChild(host);
 
     const backdrop = shadow.querySelector('.backdrop') as HTMLElement;
     const dialog = shadow.querySelector('.dialog') as HTMLElement;
@@ -107,8 +115,17 @@ export class CancelDecisionDialog {
       };
       const dismiss = (): void => finish({ decision: 'drop', remember: false, dismissed: true });
       const onKeyDown = (event: KeyboardEvent): void => {
+        // Off the page without an answer: no say over the keyboard any more.
+        if (!host.isConnected) {
+          document.removeEventListener('keydown', onKeyDown, true);
+          return;
+        }
+        // Another dialog is open over this one. Escape and Tab are its.
+        if (isCoveredByLaterModal(host)) return;
         if (event.key === 'Escape') {
           event.preventDefault();
+          // This dialog only: not also whatever is open behind it.
+          event.stopImmediatePropagation();
           dismiss();
           return;
         }

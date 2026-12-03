@@ -27,7 +27,12 @@
  * without an explicit user action (export/import, future feature).
  */
 
-import type { EntityType, PiiSpan } from './message-types';
+import type {
+  CommitIdentityVaultRequest,
+  CommitIdentityVaultResponse,
+  EntityType,
+  PiiSpan,
+} from './message-types';
 import { placeholder } from './constants';
 import { generateSyntheticValue, supportsSynthetic } from './synthetic-pool';
 
@@ -323,4 +328,224 @@ export function deleteRecord(data: IdentityVaultData, id: string): boolean {
   if (idx === -1) return false;
   data.records.splice(idx, 1);
   return true;
+}
+
+// --- Writing without overwriting ------------------------------------------
+//
+// The vault is one storage key shared by every chat tab and the options page,
+// and `chrome.storage` has no transactions: a read followed by a `set` in one
+// context silently discards whatever another context wrote in between. That
+// loses records and hands an already-issued placeholder to a second person.
+// Every writer therefore says which vault it started from, and the write is
+// refused when storage no longer holds that vault.
+
+/** A deep copy, so a caller can work on a vault without changing its source. */
+export function cloneVaultData(data: IdentityVaultData): IdentityVaultData {
+  return typeof structuredClone === 'function'
+    ? structuredClone(data)
+    : (JSON.parse(JSON.stringify(data)) as IdentityVaultData);
+}
+
+/**
+ * A string that is the same for two vaults exactly when they hold the same
+ * records, in the same order, with the same counters. Any change a writer can
+ * make — a record added, removed, edited or merely used — changes it.
+ *
+ * It is the whole content in a canonical form and not a digest: a digest
+ * collision here would mean an overwrite nobody is told about.
+ */
+export function vaultFingerprint(data: IdentityVaultData): string {
+  const counters = Object.entries(data.counters ?? {})
+    .filter((entry): entry is [string, number] => typeof entry[1] === 'number')
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const records = (data.records ?? []).map((r) => [
+    r.id,
+    r.entityType,
+    r.normalizedKey,
+    r.originalText,
+    r.placeholder,
+    r.syntheticValue,
+    r.replacementMode,
+    r.pinned,
+    r.notes ?? null,
+    r.updatedAt,
+    r.lastSeenAt,
+    r.usageCount,
+  ]);
+  return JSON.stringify([data.version, counters, records]);
+}
+
+export type VaultCommitResult =
+  | { committed: true; vault: IdentityVaultData }
+  /** Storage held something else. Nothing was written; this is what it holds. */
+  | { committed: false; currentVault: IdentityVaultData };
+
+/** Commits started in this context, one after another. */
+let localVaultQueue: Promise<unknown> = Promise.resolve();
+
+function isStaleContextError(error: unknown): boolean {
+  const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  return message.includes('context invalidated');
+}
+
+function isVaultData(value: unknown): value is IdentityVaultData {
+  return !!value && typeof value === 'object' && Array.isArray((value as IdentityVaultData).records);
+}
+
+/**
+ * Ask the service worker to do the compare-and-write. It is the one context
+ * every tab shares, so its queue is the only one that orders writes from
+ * different tabs. Null when nothing answered in the expected shape.
+ */
+async function commitThroughServiceWorker(
+  expectedFingerprint: string,
+  nextVault: IdentityVaultData,
+): Promise<{ committed: true } | { committed: false; currentVault: IdentityVaultData } | null> {
+  if (typeof chrome === 'undefined' || typeof chrome.runtime?.sendMessage !== 'function') return null;
+
+  const request: CommitIdentityVaultRequest = {
+    type: 'COMMIT_IDENTITY_VAULT',
+    payload: { expectedFingerprint, nextVault },
+  };
+  let response: CommitIdentityVaultResponse | undefined;
+  try {
+    response = (await chrome.runtime.sendMessage(request)) as CommitIdentityVaultResponse | undefined;
+  } catch (error) {
+    // An extension reloaded under the page cannot write to storage either.
+    if (isStaleContextError(error)) throw error;
+    return null;
+  }
+
+  if (response?.type !== 'COMMIT_IDENTITY_VAULT_RESULT' || !response.payload) return null;
+  if (response.payload.committed) return { committed: true };
+  if (!isVaultData(response.payload.currentVault)) return null;
+  return { committed: false, currentVault: response.payload.currentVault };
+}
+
+/**
+ * Write `nextVault` only if storage still holds `expectedBase`, the vault
+ * `nextVault` was built from. When it does not, nothing is written and the
+ * caller is handed what storage holds, to rebuild on and try again.
+ *
+ * The comparison and the write happen in the service worker, behind its
+ * queue. Where no service worker answers — unit tests, or the worker itself —
+ * the same check is made here, which still orders the writes of this context.
+ */
+export function commitIdentityVaultIfUnchanged(
+  nextVault: IdentityVaultData,
+  expectedBase: IdentityVaultData,
+): Promise<VaultCommitResult> {
+  // Taken now: both objects belong to the caller and may change before this
+  // commit reaches the front of the queue.
+  const expectedFingerprint = vaultFingerprint(expectedBase);
+  const snapshot = cloneVaultData(nextVault);
+
+  const run = async (): Promise<VaultCommitResult> => {
+    const remote = await commitThroughServiceWorker(expectedFingerprint, snapshot);
+    if (remote) {
+      return remote.committed ? { committed: true, vault: nextVault } : remote;
+    }
+
+    const current = await loadIdentityVault();
+    if (vaultFingerprint(current) !== expectedFingerprint) {
+      return { committed: false, currentVault: current };
+    }
+    await saveIdentityVault(snapshot);
+    return { committed: true, vault: nextVault };
+  };
+
+  const result = localVaultQueue.then(run, run);
+  localVaultQueue = result.catch(() => undefined);
+  return result;
+}
+
+export type VaultTransactionStep<T> =
+  | { ok: true; vault: IdentityVaultData; value: T }
+  /** Nothing to write. The transaction ends with `value`. */
+  | { ok: false; value: T };
+
+export interface VaultTransactionResult<T> {
+  committed: boolean;
+  /** The vault as written. Present when `committed`. */
+  vault?: IdentityVaultData;
+  /** What the last run of `apply` returned. */
+  value: T;
+  /** Set when every attempt found storage changed again. Nothing was written. */
+  conflict?: true;
+}
+
+/**
+ * Read the vault, change it, and write it back — repeating the change on
+ * whatever storage holds whenever another writer got there first.
+ *
+ * `apply` is given a copy it may modify and return. It can run several times,
+ * so it must derive everything from the vault it is given.
+ */
+export async function transactIdentityVault<T>(
+  apply: (latest: IdentityVaultData) => VaultTransactionStep<T>,
+  maxAttempts = 8,
+): Promise<VaultTransactionResult<T>> {
+  let base = await loadIdentityVault();
+  for (let attempt = 1; ; attempt++) {
+    const step = apply(cloneVaultData(base));
+    if (!step.ok) return { committed: false, value: step.value };
+
+    const result = await commitIdentityVaultIfUnchanged(step.vault, base);
+    if (result.committed) return { committed: true, vault: step.vault, value: step.value };
+    if (attempt >= maxAttempts) return { committed: false, value: step.value, conflict: true };
+    base = result.currentVault;
+  }
+}
+
+/**
+ * The type and number a canonical placeholder was issued under. Read from the
+ * placeholder and not from `entityType`, which the user can change afterwards.
+ */
+function placeholderIssue(record: IdentityRecord): { type: EntityType; index: number } | null {
+  const match = /^\[([A-Z_]+)_(\d+)\]$/.exec(record.placeholder);
+  return match ? { type: match[1] as EntityType, index: parseInt(match[2], 10) } : null;
+}
+
+/**
+ * Carry what one writer did to `base` over to `current`, the vault another
+ * writer has stored since. For a writer whose replacements are already on the
+ * page and cannot be renumbered: a paste.
+ *
+ * Everything in `current` is kept. Records `mine` added are added; records it
+ * used have their use counted on top of what `current` says. A record
+ * `current` no longer has was deleted on purpose and stays deleted. Counters
+ * end up at or above every placeholder in the result, so the next identity
+ * anywhere gets a number nobody holds.
+ */
+export function mergeVaultChanges(
+  base: IdentityVaultData,
+  mine: IdentityVaultData,
+  current: IdentityVaultData,
+): IdentityVaultData {
+  const merged = cloneVaultData(current);
+  const baseById = new Map(base.records.map((record) => [record.id, record]));
+  const mergedById = new Map(merged.records.map((record) => [record.id, record]));
+
+  for (const record of mine.records) {
+    const before = baseById.get(record.id);
+    const existing = mergedById.get(record.id);
+    if (!before) {
+      if (!existing) merged.records.push({ ...record });
+      continue;
+    }
+    if (!existing) continue;
+    const uses = record.usageCount - before.usageCount;
+    if (uses > 0) existing.usageCount += uses;
+    if (record.lastSeenAt > existing.lastSeenAt) existing.lastSeenAt = record.lastSeenAt;
+  }
+
+  for (const [type, count] of Object.entries(mine.counters)) {
+    const key = type as EntityType;
+    if (typeof count === 'number' && count > (merged.counters[key] ?? 0)) merged.counters[key] = count;
+  }
+  for (const record of merged.records) {
+    const issued = placeholderIssue(record);
+    if (issued && issued.index > (merged.counters[issued.type] ?? 0)) merged.counters[issued.type] = issued.index;
+  }
+  return merged;
 }

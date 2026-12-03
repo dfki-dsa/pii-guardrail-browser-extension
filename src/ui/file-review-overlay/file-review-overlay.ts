@@ -9,6 +9,7 @@
  */
 
 import type { SegmentSpan } from '../../shared/file-formats/types';
+import { isCoveredByLaterModal } from '../shared/modal-stack';
 import {
   FILE_REVIEW_STYLES,
   mountFileReview,
@@ -48,6 +49,8 @@ export class FileReviewOverlay {
   private host: HTMLDivElement | null = null;
   private view: FileReviewHandle | null = null;
   private keydown: ((event: KeyboardEvent) => void) | null = null;
+  /** What had focus before the review opened, to give it back on close. */
+  private previousActive: Element | null = null;
 
   constructor(
     private readonly model: FileReviewModel,
@@ -57,6 +60,7 @@ export class FileReviewOverlay {
   /** Show the review and wait for the decision. */
   show(): Promise<FileReviewDecision> {
     this.destroy();
+    this.previousActive = document.activeElement;
 
     const host = document.createElement('div');
     host.id = FILE_REVIEW_HOST_ID;
@@ -70,9 +74,19 @@ export class FileReviewOverlay {
     panel.setAttribute('role', 'dialog');
     panel.setAttribute('aria-modal', 'true');
     panel.setAttribute('aria-label', 'Review personal data in this file');
+    panel.tabIndex = -1;
     backdrop.appendChild(panel);
     shadow.append(style, backdrop);
     this.host = host;
+
+    // Keys pressed inside the review belong to the review. They reach its
+    // controls as usual and stop here, before any listener on the document:
+    // a paste review open behind this one treats Enter there as "confirm".
+    // Unless another dialog has opened over this one: focus may still be in
+    // here, but the keys are for the dialog on top and have to get to it.
+    host.addEventListener('keydown', (event) => {
+      if (!isCoveredByLaterModal(host)) event.stopPropagation();
+    });
 
     return new Promise((resolve) => {
       const finish = (decision: FileReviewDecision): void => {
@@ -89,7 +103,16 @@ export class FileReviewOverlay {
 
       this.keydown = (event: KeyboardEvent) => {
         if (event.key !== 'Escape') return;
+        // Removed from the page by the page itself: nothing here to close,
+        // and the key is not this review's to stop.
+        if (!host.isConnected) return;
+        // One Escape closes one dialog, the one on top. When that is another
+        // dialog, opened over this review, the key is left untouched for it.
+        if (isCoveredByLaterModal(host)) return;
         event.preventDefault();
+        // And when it is this one, the same key press must not go on to
+        // cancel whatever is open behind.
+        event.stopImmediatePropagation();
         finish({ action: 'cancel' });
       };
       document.addEventListener('keydown', this.keydown, true);
@@ -98,6 +121,10 @@ export class FileReviewOverlay {
       });
 
       document.body.appendChild(host);
+      // Focus moves into the review, onto the action that uploads nothing,
+      // so the keyboard is not left driving whatever was focused underneath.
+      const initial = panel.querySelector<HTMLElement>('#pg-file-cancel-btn') ?? panel;
+      initial.focus({ preventScroll: true });
     });
   }
 
@@ -111,5 +138,9 @@ export class FileReviewOverlay {
     this.view = null;
     this.host?.remove();
     this.host = null;
+
+    const previous = this.previousActive;
+    this.previousActive = null;
+    if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
   }
 }

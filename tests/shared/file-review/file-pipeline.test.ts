@@ -279,6 +279,175 @@ describe('restorePreparedFile', () => {
     expect(restored.text).toBe('Jane Doe met Jane Doe at the Jordanian border; Jane Doe’s notes follow.');
   });
 
+  describe('a synthetic value in the file name', () => {
+    /** A vault that knows Jane Doe, with the given stand-in, used in synthetic mode. */
+    function vaultWithSynthetic(synthetic: string) {
+      const { vault } = sanitizedThenVault('a.txt', 'Jane Doe', 'Jane Doe');
+      updateRecord(vault, vault.records[0].id, { syntheticValue: synthetic });
+      updateRecord(vault, vault.records[0].id, { replacementMode: 'synthetic' });
+      return vault;
+    }
+
+    /** Sanitize `name` + `text` with that vault, the way the file left this machine. */
+    function sentOut(name: string, text: string, synthetic: string) {
+      const vault = vaultWithSynthetic(synthetic);
+      const original = prepared(name, text);
+      const result = sanitizePreparedFile(original, spans(original, 'Jane Doe'), { vault, defaultMode: 'synthetic' });
+      if (!result.ok) throw new Error(result.reason);
+      return { vault, name: result.filename, text: result.text };
+    }
+
+    const AWKWARD = 'J/P: "Park"';
+
+    test('characters a file name cannot hold went out as underscores, and come back as the original', () => {
+      const out = sentOut('notes Jane Doe.txt', 'Ask Jane Doe.', AWKWARD);
+      // What sanitizing made of it: the stand-in in the text, its file-name
+      // spelling in the name.
+      expect(out.text).toBe(`Ask ${AWKWARD}.`);
+      expect(out.name).toBe('notes J_P_ _Park_.txt');
+
+      const restored = restorePreparedFile(prepared(out.name, out.text), out.vault);
+
+      if (!restored.ok) throw new Error(restored.reason);
+      expect(restored.filename).toBe('notes Jane Doe.txt');
+      expect(restored.text).toBe('Ask Jane Doe.');
+      expect(restored.restoredSegments).toBe(2);
+    });
+
+    test('also when the name is the only place the stand-in appears', () => {
+      // Nothing in the body leads to the record: the name alone has to.
+      const vault = vaultWithSynthetic(AWKWARD);
+      const file = prepared('notes J_P_ _Park_.txt', 'Nothing about anyone in here.');
+
+      const restored = restorePreparedFile(file, vault);
+
+      if (!restored.ok) throw new Error(restored.reason);
+      expect(restored.filename).toBe('notes Jane Doe.txt');
+      expect(restored.text).toBe('Nothing about anyone in here.');
+      expect(restored.restoredSegments).toBe(1);
+    });
+
+    test('a stand-in in front of an underscore: `Jordan Park_notes.txt`', () => {
+      const out = sentOut('Jane_Doe_notes.txt', 'Dear Jane Doe.', 'Jordan Park');
+      expect(out.name).toBe('Jordan Park_notes.txt');
+
+      const restored = restorePreparedFile(prepared(out.name, out.text), out.vault);
+
+      if (!restored.ok) throw new Error(restored.reason);
+      expect(restored.filename).toBe('Jane Doe_notes.txt');
+      expect(restored.text).toBe('Dear Jane Doe.');
+    });
+
+    test('both at once: `J_P_ _Park__notes.txt`', () => {
+      const out = sentOut('Jane_Doe_notes.txt', 'Dear Jane Doe.', AWKWARD);
+      expect(out.name).toBe('J_P_ _Park__notes.txt');
+
+      const restored = restorePreparedFile(prepared(out.name, 'No names in the body.'), out.vault);
+
+      if (!restored.ok) throw new Error(restored.reason);
+      expect(restored.filename).toBe('Jane Doe_notes.txt');
+    });
+
+    test('between underscores, and after one', () => {
+      const vault = vaultWithSynthetic('Jordan Park');
+
+      const middle = restorePreparedFile(prepared('2024_Jordan Park_notes.txt', 'x'), vault);
+      const end = restorePreparedFile(prepared('notes_Jordan Park.txt', 'x'), vault);
+
+      expect(middle.ok && middle.filename).toBe('2024_Jane Doe_notes.txt');
+      expect(end.ok && end.filename).toBe('notes_Jane Doe.txt');
+    });
+
+    test('an underscore is a boundary, but part of a longer word is still not a match', () => {
+      const vault = vaultWithSynthetic('Jordan');
+
+      const restored = restorePreparedFile(prepared('Jordanian_notes.txt', 'x'), vault);
+      const other = restorePreparedFile(prepared('notes_Jordanian.txt', 'x'), vault);
+
+      if (!restored.ok || !other.ok) throw new Error('expected both to be readable');
+      expect(restored.filename).toBe('Jordanian_notes.txt');
+      expect(restored.restoredSegments).toBe(0);
+      expect(other.filename).toBe('notes_Jordanian.txt');
+    });
+
+    test('in the body of a file an underscore is still part of a word', () => {
+      // Only the name is read with underscores as separators.
+      const vault = vaultWithSynthetic('Jordan');
+
+      const restored = restorePreparedFile(prepared('reply.txt', 'see Jordan_notes and Jordan.'), vault);
+
+      if (!restored.ok) throw new Error(restored.reason);
+      expect(restored.text).toBe('see Jordan_notes and Jane Doe.');
+    });
+
+    test('the file-name spelling is not looked for in the body', () => {
+      const vault = vaultWithSynthetic(AWKWARD);
+
+      const restored = restorePreparedFile(prepared('notes J_P_ _Park_.txt', 'The variable J_P_ _Park_ is unrelated.'), vault);
+
+      if (!restored.ok) throw new Error(restored.reason);
+      expect(restored.filename).toBe('notes Jane Doe.txt');
+      expect(restored.text).toBe('The variable J_P_ _Park_ is unrelated.');
+    });
+
+    test('an original that a file name cannot hold is made safe on the way back', () => {
+      const vault = emptyVaultData();
+      const source = prepared('a.txt', 'Team A/B met.');
+      const first = sanitizePreparedFile(source, spans(source, 'A/B'), { vault, defaultMode: 'placeholder' });
+      if (!first.ok || !first.vault) throw new Error('setup failed');
+      updateRecord(first.vault, first.vault.records[0].id, { syntheticValue: 'X:Y' });
+
+      const restored = restorePreparedFile(prepared('report X_Y.txt', 'x'), first.vault);
+
+      if (!restored.ok) throw new Error(restored.reason);
+      expect(restored.filename).toBe('report A_B.txt');
+    });
+
+    test('a stand-in made only of characters a name cannot hold matches nothing', () => {
+      // Its file-name spelling would be `___`: any run of underscores.
+      const vault = vaultWithSynthetic('":/');
+
+      const restored = restorePreparedFile(prepared('my___notes.txt', 'x'), vault);
+
+      if (!restored.ok) throw new Error(restored.reason);
+      expect(restored.filename).toBe('my___notes.txt');
+      expect(restored.restoredSegments).toBe(0);
+    });
+
+    test('a spelling two different people share restores neither', () => {
+      const vault = emptyVaultData();
+      const source = prepared('a.txt', 'Jane Doe wrote to Sam Lee.');
+      const first = sanitizePreparedFile(source, spans(source, 'Jane Doe'), { vault, defaultMode: 'placeholder' });
+      if (!first.ok || !first.vault) throw new Error('setup failed');
+      const second = sanitizePreparedFile(source, spans(source, 'Sam Lee'), { vault: first.vault, defaultMode: 'placeholder' });
+      if (!second.ok || !second.vault) throw new Error('setup failed');
+      // `A/B` and `A:B` are different stand-ins with one file-name spelling.
+      updateRecord(second.vault, second.vault.records[0].id, { syntheticValue: 'A/B' });
+      updateRecord(second.vault, second.vault.records[1].id, { syntheticValue: 'A:B' });
+
+      const restored = restorePreparedFile(prepared('memo A_B.txt', 'x'), second.vault);
+
+      if (!restored.ok) throw new Error(restored.reason);
+      expect(restored.filename).toBe('memo A_B.txt');
+    });
+
+    test('a spelling that is another record’s stand-in as written means that record', () => {
+      const vault = emptyVaultData();
+      const source = prepared('a.txt', 'Jane Doe wrote to Sam Lee.');
+      const first = sanitizePreparedFile(source, spans(source, 'Jane Doe'), { vault, defaultMode: 'placeholder' });
+      if (!first.ok || !first.vault) throw new Error('setup failed');
+      const second = sanitizePreparedFile(source, spans(source, 'Sam Lee'), { vault: first.vault, defaultMode: 'placeholder' });
+      if (!second.ok || !second.vault) throw new Error('setup failed');
+      updateRecord(second.vault, second.vault.records[0].id, { syntheticValue: 'A/B' });
+      updateRecord(second.vault, second.vault.records[1].id, { syntheticValue: 'A_B' });
+
+      const restored = restorePreparedFile(prepared('memo A_B.txt', 'x'), second.vault);
+
+      if (!restored.ok) throw new Error(restored.reason);
+      expect(restored.filename).toBe('memo Sam Lee.txt');
+    });
+  });
+
   test('an original that itself contains a synthetic value is not restored twice', () => {
     const vault = emptyVaultData();
     const source = prepared('a.txt', 'Jordan Park wrote to Sam Lee.');

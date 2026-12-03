@@ -573,6 +573,190 @@ describe('FileUploadInterceptor', () => {
     });
   });
 
+  describe('a page with more than one place that takes files', () => {
+    const sanitized = new File(['name\n[PERSON_1]\n'], 'contacts.csv', { type: 'text/csv' });
+    const CHAT_IN_MAIN = '<main><div id="messages">Earlier messages</div><form><textarea></textarea><input id="chat-file" type="file"></form></main>';
+    const CHAT_IN_DIV = '<div class="chat"><div id="messages">Earlier messages</div><textarea></textarea><input id="chat-file" type="file"></div>';
+
+    /** Build the page, and give its file inputs a `files` that can be set. */
+    function page(html: string): void {
+      document.body.innerHTML = html;
+      for (const input of Array.from(document.querySelectorAll<HTMLInputElement>('input[type="file"]'))) {
+        let files: File[] = [];
+        Object.defineProperty(input, 'files', {
+          configurable: true,
+          get: () => files,
+          set: (next: File[]) => {
+            files = next;
+          },
+        });
+      }
+      composer = document.querySelector('textarea');
+    }
+
+    const el = <T extends HTMLElement = HTMLElement>(selector: string): T => document.querySelector(selector) as T;
+    const input = (id: string): HTMLInputElement => el<HTMLInputElement>(`#${id}`);
+
+    /** Drop a file on `selector`, as the user does, and return what was held. */
+    function dropOn(selector: string): HeldUpload {
+      const event = new Event('drop', { bubbles: true, cancelable: true, composed: true });
+      Object.defineProperty(event, 'dataTransfer', {
+        value: { types: ['Files'], files: [csv], items: [{ kind: 'file', webkitGetAsEntry: () => ({ isDirectory: false }) }] },
+      });
+      el(selector).dispatchEvent(event);
+      expect(held).toHaveLength(1);
+      return held[0];
+    }
+
+    describe('a file pane with its own input', () => {
+      test.each([
+        ['an <aside> beside the chat', `${CHAT_IN_MAIN}<aside><div id="pane-zone">Project files</div><input id="pane-file" type="file"></aside>`],
+        ['a sibling <div> beside the chat', `${CHAT_IN_MAIN}<div class="pane"><div id="pane-zone">Project files</div><input id="pane-file" type="file"></div>`],
+        ['a sibling <div> beside a chat that is itself a <div>', `${CHAT_IN_DIV}<div class="pane"><div id="pane-zone">Project files</div><input id="pane-file" type="file"></div>`],
+        ['a dialog over the chat', `${CHAT_IN_MAIN}<div role="dialog" aria-modal="true"><div id="pane-zone">Add knowledge</div><input id="pane-file" type="file"></div>`],
+        ['a pane nested deep inside an <aside>', `${CHAT_IN_MAIN}<aside><section><div><div id="pane-zone">Files</div></div><input id="pane-file" type="file"></section></aside>`],
+      ])('%s: the file goes back to the pane, never to the chat', (_name, html) => {
+        page(html);
+        // The adapter's hint names the chat's input. It must not win here.
+        hint = input('chat-file');
+
+        const upload = dropOn('#pane-zone');
+        expect(upload.targetInputAtHold).toBe(input('pane-file'));
+
+        const result = interceptor.reinject(upload, [sanitized]);
+
+        expect(result).toEqual({ status: 'dispatched', input: input('pane-file') });
+        expect(input('pane-file').files).toEqual([sanitized]);
+        expect(input('chat-file').files).toEqual([]);
+      });
+    });
+
+    describe('a file pane with no input of its own', () => {
+      test.each([
+        ['an <aside>', `${CHAT_IN_MAIN}<aside><div id="pane-zone">Project files</div></aside>`],
+        ['a <nav> sidebar', `${CHAT_IN_MAIN}<nav><div id="pane-zone">Chats</div></nav>`],
+        ['a <dialog>', `${CHAT_IN_MAIN}<dialog open><div id="pane-zone">Add knowledge</div></dialog>`],
+        ['an element with role="dialog"', `${CHAT_IN_MAIN}<div role="dialog"><div id="pane-zone">Add knowledge</div></div>`],
+        ['a separate <form>', `${CHAT_IN_MAIN}<form class="settings"><div id="pane-zone">Settings</div></form>`],
+        ['a sibling <div> beside a chat in <main>', `${CHAT_IN_MAIN}<div class="pane"><div id="pane-zone">Project files</div></div>`],
+        ['a sibling <div> beside a chat that is itself a <div>', `${CHAT_IN_DIV}<div class="pane"><div id="pane-zone">Project files</div></div>`],
+      ])('%s: nothing is attached — not to the chat either — so the copy can be offered', (_name, html) => {
+        page(html);
+        hint = input('chat-file');
+
+        const upload = dropOn('#pane-zone');
+        expect(upload.targetInputAtHold).toBeNull();
+
+        const result = interceptor.reinject(upload, [sanitized]);
+
+        expect(result).toEqual({ status: 'failed', reason: 'no-input' });
+        expect(input('chat-file').files).toEqual([]);
+        expect(pageListener).not.toHaveBeenCalled();
+      });
+
+      test('the same without a hint from the adapter', () => {
+        page(`${CHAT_IN_DIV}<div class="pane"><div id="pane-zone">Project files</div></div>`);
+
+        const upload = dropOn('#pane-zone');
+
+        expect(interceptor.reinject(upload, [sanitized])).toEqual({ status: 'failed', reason: 'no-input' });
+        expect(input('chat-file').files).toEqual([]);
+      });
+    });
+
+    describe('the chat itself', () => {
+      test.each([
+        ['the message box', CHAT_IN_MAIN, 'textarea'],
+        ['the message area above it', CHAT_IN_MAIN, '#messages'],
+        ['the chat’s <main>', CHAT_IN_MAIN, 'main'],
+        ['the message box of a chat that is a <div>', CHAT_IN_DIV, 'textarea'],
+        ['the message area of a chat that is a <div>', CHAT_IN_DIV, '#messages'],
+      ])('a drop on %s still goes to the chat’s input', (_name, chat, target) => {
+        page(`${chat}<aside><div id="pane-zone">Project files</div><input id="pane-file" type="file"></aside>`);
+
+        const upload = dropOn(target);
+        expect(upload.targetInputAtHold).toBe(input('chat-file'));
+
+        expect(interceptor.reinject(upload, [sanitized])).toEqual({ status: 'dispatched', input: input('chat-file') });
+        expect(input('chat-file').files).toEqual([sanitized]);
+        expect(input('pane-file').files).toEqual([]);
+      });
+
+      test('with two inputs in the chat, the adapter’s hint picks one for a drop in the chat', () => {
+        page('<main><form><textarea></textarea><input id="chat-file" type="file"><input id="image-file" type="file"></form></main>');
+        hint = input('chat-file');
+
+        const upload = dropOn('textarea');
+
+        expect(interceptor.reinject(upload, [sanitized])).toEqual({ status: 'dispatched', input: input('chat-file') });
+        expect(input('image-file').files).toEqual([]);
+      });
+
+      test('but not for a drop outside it', () => {
+        page('<div class="chat"><textarea></textarea><input id="chat-file" type="file"><input id="image-file" type="file"></div><div class="pane"><div id="pane-zone"></div></div>');
+        hint = input('chat-file');
+
+        const upload = dropOn('#pane-zone');
+
+        expect(interceptor.reinject(upload, [sanitized])).toEqual({ status: 'failed', reason: 'ambiguous' });
+        expect(input('chat-file').files).toEqual([]);
+        expect(input('image-file').files).toEqual([]);
+      });
+    });
+
+    test('a label names its input, whatever else is on the page', () => {
+      page(`${CHAT_IN_MAIN}<div class="pane"><label id="pane-zone" for="pane-file">Add files</label><input id="pane-file" type="file"><input id="other-file" type="file"></div>`);
+
+      const upload = dropOn('#pane-zone');
+
+      expect(interceptor.reinject(upload, [sanitized])).toEqual({ status: 'dispatched', input: input('pane-file') });
+      expect(input('other-file').files).toEqual([]);
+      expect(input('chat-file').files).toEqual([]);
+    });
+
+    test('two inputs in the pane and nothing to tell them apart is a failure, not the chat', () => {
+      page(`${CHAT_IN_MAIN}<aside><div id="pane-zone"></div><input id="pane-file" type="file"><input id="other-file" type="file"></aside>`);
+      hint = input('chat-file');
+
+      const upload = dropOn('#pane-zone');
+
+      expect(interceptor.reinject(upload, [sanitized])).toEqual({ status: 'failed', reason: 'ambiguous' });
+      expect(input('chat-file').files).toEqual([]);
+    });
+
+    test('an input the pane has but that does not admit the file is not a reason to use the chat’s', () => {
+      page(`${CHAT_IN_MAIN}<aside><div id="pane-zone"></div><input id="pane-file" type="file" accept="image/*"></aside>`);
+      hint = input('chat-file');
+
+      const upload = dropOn('#pane-zone');
+
+      expect(interceptor.reinject(upload, [sanitized])).toEqual({ status: 'failed', reason: 'no-input' });
+      expect(input('chat-file').files).toEqual([]);
+    });
+
+    test('a paste on the page as a whole still goes by the hint', () => {
+      page(`${CHAT_IN_MAIN}<aside><input id="pane-file" type="file"></aside>`);
+      hint = input('chat-file');
+      const event = new Event('paste', { bubbles: true, cancelable: true, composed: true });
+      Object.defineProperty(event, 'clipboardData', { value: { files: [csv], getData: () => '' } });
+      document.body.dispatchEvent(event);
+
+      expect(held[0].targetInputAtHold).toBe(input('chat-file'));
+      expect(interceptor.reinject(held[0], [sanitized])).toEqual({ status: 'dispatched', input: input('chat-file') });
+    });
+
+    test('a paste into the pane goes to the pane', () => {
+      page(`${CHAT_IN_MAIN}<aside><div id="pane-zone" tabindex="0"></div><input id="pane-file" type="file"></aside>`);
+      hint = input('chat-file');
+      const event = new Event('paste', { bubbles: true, cancelable: true, composed: true });
+      Object.defineProperty(event, 'clipboardData', { value: { files: [csv], getData: () => '' } });
+      el('#pane-zone').dispatchEvent(event);
+
+      expect(interceptor.reinject(held[0], [sanitized])).toEqual({ status: 'dispatched', input: input('pane-file') });
+      expect(input('chat-file').files).toEqual([]);
+    });
+  });
+
   describe('confirmation', () => {
     beforeEach(() => jest.useFakeTimers());
     afterEach(() => jest.useRealTimers());

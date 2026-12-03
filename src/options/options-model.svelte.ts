@@ -20,11 +20,13 @@ import { findConflictingPattern } from '../shared/list-conflicts';
 import {
   type IdentityRecord,
   type IdentityVaultData,
+  type VaultTransactionResult,
+  type VaultTransactionStep,
   deleteRecord,
   emptyVaultData,
   loadIdentityVault,
   recordsByRecency,
-  saveIdentityVault,
+  transactIdentityVault,
   updateRecord,
 } from '../shared/identity-vault';
 import { parseNerModelChoice, runtimeNerModelKey } from '../shared/constants';
@@ -83,8 +85,15 @@ export type OptionsModel = {
   setFileUploadGuardEnabled: (value: boolean) => Promise<void>;
   setUnsupportedFileBehavior: (value: UnsupportedFileBehavior) => Promise<void>;
   setUnsupportedImageBehavior: (value: UnsupportedFileBehavior) => Promise<void>;
-  /** Adopt and persist a vault the document sanitizer added records to. */
-  commitVault: (vault: IdentityVaultData) => Promise<void>;
+  /**
+   * Change the vault as it is in storage now, and write it back only if
+   * nobody else wrote in between; `apply` is run again on the newer vault
+   * when somebody did. Every vault edit on this page goes through here, so a
+   * page left open never writes its older copy over what a chat tab saved.
+   */
+  transactVault: <T>(
+    apply: (latest: IdentityVaultData) => VaultTransactionStep<T>,
+  ) => Promise<VaultTransactionResult<T>>;
 
   setDebug: (value: boolean) => Promise<void>;
   applyDebugSystemCheckScenario: (scenario: DebugSystemCheckScenario) => Promise<void>;
@@ -141,9 +150,14 @@ export function createOptionsModel(): OptionsModel {
     await broadcastSettings(updated);
   }
 
-  async function persistVault(): Promise<void> {
-    await saveIdentityVault(currentVault);
-    applyVault(currentVault);
+  async function transactVault<T>(
+    apply: (latest: IdentityVaultData) => VaultTransactionStep<T>,
+  ): Promise<VaultTransactionResult<T>> {
+    const result = await transactIdentityVault(apply);
+    // Show what storage holds either way: the vault just written, or — when
+    // nothing was — whatever made the change unnecessary or impossible.
+    applyVault(result.committed && result.vault ? result.vault : await loadIdentityVault());
+    return result;
   }
 
   async function loadSystemCompatibility(): Promise<void> {
@@ -338,12 +352,18 @@ export function createOptionsModel(): OptionsModel {
     setVaultEnabled: (enabled) => saveAndBroadcast({ identityVaultEnabled: enabled }),
     setDefaultReplacementMode: (mode) => saveAndBroadcast({ defaultReplacementMode: mode }),
     updateVaultRecord: async (id, patch) => {
-      updateRecord(currentVault, id, patch);
-      await persistVault();
+      await transactVault<void>((latest) =>
+        updateRecord(latest, id, patch)
+          ? { ok: true, vault: latest, value: undefined }
+          : { ok: false, value: undefined },
+      );
     },
     deleteVaultRecord: async (id) => {
-      deleteRecord(currentVault, id);
-      await persistVault();
+      await transactVault<void>((latest) =>
+        deleteRecord(latest, id)
+          ? { ok: true, vault: latest, value: undefined }
+          : { ok: false, value: undefined },
+      );
     },
     exportVault: () => {
       const blob = new Blob([JSON.stringify(currentVault, null, 2)], { type: 'application/json' });
@@ -361,36 +381,45 @@ export function createOptionsModel(): OptionsModel {
         if (!parsed || !Array.isArray(parsed.records)) {
           return { error: 'Invalid vault file: missing records array.' };
         }
-        const existingKeys = new Set(currentVault.records.map((r) => `${r.entityType}::${r.normalizedKey}`));
-        let imported = 0;
-        for (const r of parsed.records) {
-          const key = `${r.entityType}::${r.normalizedKey}`;
-          if (!existingKeys.has(key)) {
-            currentVault.records.push(r);
-            existingKeys.add(key);
-            imported += 1;
-          }
-        }
-        if (parsed.counters && typeof parsed.counters === 'object') {
-          for (const [type, count] of Object.entries(parsed.counters)) {
-            if (typeof count === 'number') {
-              const current = currentVault.counters[type as EntityType] ?? 0;
-              if (count > current) currentVault.counters[type as EntityType] = count;
+        // Merged into the vault as it is in storage at the moment of writing,
+        // and merged again if a chat tab saves in the meantime.
+        const result = await transactVault<number>((latest) => {
+          const existingKeys = new Set(latest.records.map((r) => `${r.entityType}::${r.normalizedKey}`));
+          let imported = 0;
+          for (const r of parsed.records) {
+            const key = `${r.entityType}::${r.normalizedKey}`;
+            if (!existingKeys.has(key)) {
+              latest.records.push(r);
+              existingKeys.add(key);
+              imported += 1;
             }
           }
+          if (parsed.counters && typeof parsed.counters === 'object') {
+            for (const [type, count] of Object.entries(parsed.counters)) {
+              if (typeof count === 'number') {
+                const current = latest.counters[type as EntityType] ?? 0;
+                if (count > current) latest.counters[type as EntityType] = count;
+              }
+            }
+          }
+          return { ok: true, vault: latest, value: imported };
+        });
+        if (!result.committed) {
+          return { error: 'The vault kept changing while the import was being saved. Nothing was imported; try again.' };
         }
-        await persistVault();
-        return { imported };
+        return { imported: result.value };
       } catch (error) {
         return { error: `Failed to import vault: ${error}` };
       }
     },
     clearUnpinned: async () => {
-      const unpinned = currentVault.records.filter((r) => !r.pinned).length;
-      if (unpinned === 0) return 0;
-      currentVault.records = currentVault.records.filter((r) => r.pinned);
-      await persistVault();
-      return unpinned;
+      const result = await transactVault<number>((latest) => {
+        const unpinned = latest.records.filter((r) => !r.pinned).length;
+        if (unpinned === 0) return { ok: false, value: 0 };
+        latest.records = latest.records.filter((r) => r.pinned);
+        return { ok: true, vault: latest, value: unpinned };
+      });
+      return result.committed ? result.value : 0;
     },
 
     setCancelDetectionBehavior: (value) => saveAndBroadcast({ cancelDetectionBehavior: value }),
@@ -399,10 +428,7 @@ export function createOptionsModel(): OptionsModel {
     setFileUploadGuardEnabled: (value) => saveAndBroadcast({ fileUploadGuardEnabled: value }),
     setUnsupportedFileBehavior: (value) => saveAndBroadcast({ unsupportedFileBehavior: value }),
     setUnsupportedImageBehavior: (value) => saveAndBroadcast({ unsupportedImageBehavior: value }),
-    commitVault: async (vault) => {
-      currentVault = vault;
-      await persistVault();
-    },
+    transactVault,
 
     setDebug: (value) => saveAndBroadcast({ debug: value }),
     applyDebugSystemCheckScenario: async (scenario) => {

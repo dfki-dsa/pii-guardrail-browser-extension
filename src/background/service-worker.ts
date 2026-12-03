@@ -1,5 +1,6 @@
 import type {
   CancelDetectionRequest,
+  CommitIdentityVaultResponse,
   DetectPiiRequest,
   DetectionCanceledResponse,
   GetNerStatusRequest,
@@ -11,6 +12,7 @@ import type {
   SystemSignalsResponse,
 } from "../shared/message-types";
 import { loadSettings, saveSettings } from "../shared/storage";
+import { loadIdentityVault, saveIdentityVault, vaultFingerprint } from "../shared/identity-vault";
 import { detectionOptionsFromSettings, fallbackNerStatus } from "../shared/detection-config";
 import { DEFAULT_SETTINGS, LOCAL_AI_ACTIVITY_WINDOW_MS } from "../shared/constants";
 import { shouldAutoWarmLocalAi } from "../shared/local-ai-warmup-gate";
@@ -52,6 +54,13 @@ let offscreenCreating: Promise<void> | null = null;
  */
 let offscreenReady: Promise<void> | null = null;
 const canceledDetectionIds = new Set<string>();
+/**
+ * One identity-vault commit at a time. Every tab and the options page send
+ * their vault writes here, and this is the only place where "is storage still
+ * what the writer started from" and "write" cannot be separated by another
+ * writer. See `commitIdentityVaultIfUnchanged`.
+ */
+let vaultCommitMutex: Promise<void> = Promise.resolve();
 let offscreenBusyCount = 0;
 let offscreenIdleTimer: ReturnType<typeof setTimeout> | null = null;
 let lastOffscreenActivityAt = 0;
@@ -436,7 +445,8 @@ function isBackgroundRequest(message: Message): boolean {
     || message.type === "SUPPORTED_PAGE_ACTIVITY"
     || message.type === "DISMISS_CRITICAL_LOCAL_AI_MODAL"
     || message.type === "RE_RUN_SYSTEM_CHECK"
-    || message.type === "APPLY_CRITICAL_RECOMMENDATION";
+    || message.type === "APPLY_CRITICAL_RECOMMENDATION"
+    || message.type === "COMMIT_IDENTITY_VAULT";
 }
 
 async function handleMessage(
@@ -653,6 +663,24 @@ async function handleMessage(
         const updated = current ? await recordUserLocalAiOff(current) : response.payload;
         sendResponse({ type: "SYSTEM_COMPATIBILITY_STATUS", payload: updated } satisfies SystemCompatibilityStatusResponse);
       }
+      break;
+    }
+
+    case "COMMIT_IDENTITY_VAULT": {
+      const { expectedFingerprint, nextVault } = message.payload;
+      const commit = vaultCommitMutex.then(async (): Promise<CommitIdentityVaultResponse> => {
+        const current = await loadIdentityVault();
+        if (vaultFingerprint(current) !== expectedFingerprint) {
+          // Another writer got there first. Its records are not overwritten;
+          // the sender rebuilds on them and asks again.
+          return { type: "COMMIT_IDENTITY_VAULT_RESULT", payload: { committed: false, currentVault: current } };
+        }
+        await saveIdentityVault(nextVault);
+        return { type: "COMMIT_IDENTITY_VAULT_RESULT", payload: { committed: true, vault: nextVault } };
+      });
+      // A failed commit must not hold up the ones behind it.
+      vaultCommitMutex = commit.then(() => undefined, () => undefined);
+      sendResponse(await commit);
       break;
     }
 

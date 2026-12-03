@@ -30,6 +30,8 @@ interface SeenFile {
 interface FixtureWindow {
   __seen: SeenFile[];
   __drops: number;
+  /** `type:inputId` for every `input`/`change` a file input fired with files in it. */
+  __targets: string[];
 }
 
 /** Records every File any page listener is ever handed, by any route. */
@@ -305,6 +307,78 @@ test('a drop the page swallows: reported as unconfirmed with a saved copy on off
     expect(download.suggestedFilename()).toBe('contacts.csv');
     const saved = await readFile((await download.path())!, 'utf8');
     expect(saved).toBe('name,email\nSynthetic Person,[EMAIL_1]\n');
+  });
+});
+
+test('a drop on a separate file pane: the sanitized file goes to the pane’s input and never to the chat’s', async () => {
+  // A page with two places that take files: the chat's message box with its
+  // own input, and beside it an <aside> — a project or knowledge pane — with
+  // another. The adapter's hint names the chat's input; where the drop
+  // landed has to win over it.
+  const html = `<!doctype html>
+<html>
+  <head><meta charset="utf-8"><title>Upload fixture</title></head>
+  <body>
+    <main>
+      <form onsubmit="return false">
+        <div id="prompt-textarea" contenteditable="true" role="textbox" style="width:400px;min-height:60px;border:1px solid #999"></div>
+        <input id="chat-upload" type="file">
+        <div id="chips"></div>
+      </form>
+    </main>
+    <aside style="width:400px;margin-top:24px">
+      <div id="pane-zone" style="height:120px;border:2px dashed #999">Project files</div>
+      <input id="pane-upload" type="file">
+    </aside>
+    <script>${RECORDER}
+      window.__targets = [];
+      for (const type of ['input', 'change']) {
+        document.addEventListener(type, (event) => {
+          const input = event.target;
+          if (input instanceof HTMLInputElement && input.type === 'file' && input.files.length > 0) {
+            window.__targets.push(type + ':' + input.id);
+          }
+        });
+      }
+      document.getElementById('pane-zone').addEventListener('drop', (event) => {
+        event.preventDefault();
+        window.__drops += 1;
+      });
+    </script>
+  </body>
+</html>`;
+
+  await withFixture(html, async (page) => {
+    await page.evaluate((csv) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([csv], 'contacts.csv', { type: 'text/csv' }));
+      document.getElementById('pane-zone')!.dispatchEvent(
+        new DragEvent('drop', { bubbles: true, cancelable: true, composed: true, dataTransfer: transfer }),
+      );
+    }, `name,email\nSynthetic Person,${SENTINEL}\n`);
+
+    await approveReview(page);
+    const targets = (): Promise<string[]> => page.evaluate(() => (window as unknown as FixtureWindow).__targets);
+    await expect.poll(targets).toContain('change:pane-upload');
+
+    // Give a second hand-back, or one to the other input, time to show itself.
+    await page.waitForTimeout(3500);
+
+    // One hand-back, through the pane's input.
+    expect(await targets()).toEqual(['input:pane-upload', 'change:pane-upload']);
+    const held = await page.evaluate(() => ({
+      pane: (document.getElementById('pane-upload') as HTMLInputElement).files!.length,
+      chat: (document.getElementById('chat-upload') as HTMLInputElement).files!.length,
+    }));
+    expect(held).toEqual({ pane: 1, chat: 0 });
+
+    const everything = await seen(page);
+    const changes = everything.filter((file) => file.via === 'change');
+    expect(changes).toHaveLength(1);
+    expect(changes[0].text).toBe('name,email\nSynthetic Person,[EMAIL_1]\n');
+    expect(JSON.stringify(everything)).not.toContain(SENTINEL);
+    // The held drop never reached the page's own drop handler.
+    expect(await page.evaluate(() => (window as unknown as FixtureWindow).__drops)).toBe(0);
   });
 });
 

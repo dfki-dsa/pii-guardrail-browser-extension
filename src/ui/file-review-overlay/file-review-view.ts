@@ -79,6 +79,11 @@ export interface FileReviewHandle {
   destroy: () => void;
   /** The spans currently selected. */
   selection: () => SegmentSpan[];
+  /**
+   * Hold or release the confirm action while the caller is acting on a
+   * confirmation that takes time, so a second click cannot start it again.
+   */
+  setBusy: (busy: boolean) => void;
 }
 
 export const FILE_REVIEW_STYLES = `
@@ -175,6 +180,8 @@ export function mountFileReview(
   let shown = ROWS_PER_PAGE;
   let acknowledged = false;
   let lastPreview: FileReviewPreview | null = null;
+  let busy = false;
+  let needsAck = false;
 
   const container = el('div', { class: 'pgfr', 'data-pg-file-review': '' });
   const facts = el('dl', { class: 'pgfr-facts' });
@@ -197,6 +204,11 @@ export function mountFileReview(
 
   function note(text: string, tone: 'warn' | 'danger' = 'warn'): void {
     notes.append(el('p', { class: 'pgfr-note', 'data-tone': tone }, text));
+  }
+
+  /** The one place that decides whether confirming is possible right now. */
+  function syncConfirm(): void {
+    confirmButton.disabled = busy || !(lastPreview?.ok ?? false) || (needsAck && !acknowledged);
   }
 
   /** Everything that depends on the selection: the facts, the notes, the footer. */
@@ -267,7 +279,7 @@ export function mountFileReview(
         ? 'Nothing found'
         : `${selectedGroups} of ${plural(groups.length, 'item')} selected · ${plural(selection.length, 'occurrence')}`;
 
-    const needsAck = model.vaultEnabled && preview.newIdentities > NEW_IDENTITY_CONFIRM_THRESHOLD;
+    needsAck = model.vaultEnabled && preview.newIdentities > NEW_IDENTITY_CONFIRM_THRESHOLD;
     ack.style.display = needsAck ? '' : 'none';
     if (needsAck) {
       ackText.textContent = `This adds ${preview.newIdentities} new identities to your identity vault. I want to add them.`;
@@ -275,7 +287,7 @@ export function mountFileReview(
       acknowledged = false;
       ackBox.checked = false;
     }
-    confirmButton.disabled = !preview.ok || (needsAck && !acknowledged);
+    syncConfirm();
   }
 
   function renderRow(group: ReviewGroup): HTMLLIElement {
@@ -399,10 +411,10 @@ export function mountFileReview(
 
   ackBox.addEventListener('change', () => {
     acknowledged = ackBox.checked;
-    confirmButton.disabled = !(lastPreview?.ok ?? false) || !acknowledged;
+    syncConfirm();
   });
   confirmButton.addEventListener('click', () => {
-    if (confirmButton.disabled) return;
+    if (busy || confirmButton.disabled) return;
     callbacks.onConfirm(selectedSpans(groups));
   });
   originalButton?.addEventListener('click', () => callbacks.onUploadOriginal());
@@ -439,5 +451,9 @@ export function mountFileReview(
   return {
     destroy: () => container.remove(),
     selection: () => selectedSpans(groups),
+    setBusy: (next) => {
+      busy = next;
+      syncConfirm();
+    },
   };
 }

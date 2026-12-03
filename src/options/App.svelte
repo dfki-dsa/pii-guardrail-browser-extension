@@ -125,7 +125,7 @@
 		<DocumentSanitizerCard
 			settings={model.settings}
 			vaultData={model.vaultData}
-			commitVault={model.commitVault}
+			transactVault={model.transactVault}
 		/>
 
 		<PublicSupportCard />

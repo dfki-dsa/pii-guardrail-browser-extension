@@ -1,3 +1,5 @@
+import type { IdentityVaultData } from './identity-vault';
+
 export type GroupName =
   | 'Identity'
   | 'Contact'
@@ -421,7 +423,31 @@ export interface PageProtectionStateResponse {
   };
 }
 
+/**
+ * Write the identity vault, but only if storage still holds the vault the
+ * sender built `nextVault` from. Handled by the service worker, which every
+ * tab and the options page share, so two writers cannot both win.
+ */
+export interface CommitIdentityVaultRequest {
+  type: 'COMMIT_IDENTITY_VAULT';
+  payload: {
+    /** `vaultFingerprint` of the vault `nextVault` was derived from. */
+    expectedFingerprint: string;
+    nextVault: IdentityVaultData;
+  };
+}
+
+export interface CommitIdentityVaultResponse {
+  type: 'COMMIT_IDENTITY_VAULT_RESULT';
+  payload:
+    | { committed: true; vault: IdentityVaultData }
+    /** Storage had changed. Nothing was written; `currentVault` is what it holds. */
+    | { committed: false; currentVault: IdentityVaultData };
+}
+
 export type Message =
+  | CommitIdentityVaultRequest
+  | CommitIdentityVaultResponse
   | DetectPiiRequest
   | CancelDetectionRequest
   | DetectionCanceledResponse

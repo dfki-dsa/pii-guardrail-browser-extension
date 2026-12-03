@@ -222,6 +222,56 @@ describe('resolveText — word-boundary edge cases', () => {
   });
 });
 
+describe('resolveText — underscoreAsBoundary (file names)', () => {
+  function jordan(): EntityMap {
+    const map = new EntityMap();
+    map.addExternal('Jordan Park', 'Jane Doe');
+    return map;
+  }
+
+  test('by default an underscore is part of a word, as it always was', () => {
+    const text = 'Jordan Park_notes and notes_Jordan Park';
+
+    expect(resolveText(text, jordan()).deAnonText).toBe(text);
+    expect(resolveText(text, jordan(), {}).deAnonText).toBe(text);
+    expect(resolveText(text, jordan(), { underscoreAsBoundary: false }).deAnonText).toBe(text);
+  });
+
+  test('with the option an underscore separates words', () => {
+    const { deAnonText, matches } = resolveText('2024_Jordan Park_notes', jordan(), { underscoreAsBoundary: true });
+
+    expect(deAnonText).toBe('2024_Jane Doe_notes');
+    expect(matches).toHaveLength(1);
+    expect(matches[0]).toMatchObject({ start: 5, end: 16, kind: 'synthetic' });
+  });
+
+  test('a letter or a digit next to the match still rules it out', () => {
+    const map = new EntityMap();
+    map.addExternal('Jordan', 'John');
+    const options = { underscoreAsBoundary: true };
+
+    expect(resolveText('Jordanian_notes', map, options).deAnonText).toBe('Jordanian_notes');
+    expect(resolveText('notes_Jordan2', map, options).deAnonText).toBe('notes_Jordan2');
+    expect(resolveText('xJordan_notes', map, options).deAnonText).toBe('xJordan_notes');
+    expect(resolveText('notes_Jordan_final', map, options).deAnonText).toBe('notes_John_final');
+  });
+
+  test('a key that itself ends in an underscore is found in front of another', () => {
+    const map = new EntityMap();
+    map.addExternal('J_P_ _Park_', 'Jane Doe');
+
+    expect(resolveText('J_P_ _Park__notes', map, { underscoreAsBoundary: true }).deAnonText).toBe('Jane Doe_notes');
+  });
+
+  test('placeholders are matched as before, with or without the option', () => {
+    const map = new EntityMap();
+    map.add(makeSpan('PERSON', 'David'));
+
+    expect(resolveText('[PERSON_1]_notes', map, { underscoreAsBoundary: true }).deAnonText).toBe('David_notes');
+    expect(resolveText('[PERSON_1]_notes', map).deAnonText).toBe('David_notes');
+  });
+});
+
 describe('resolveText — empty / degenerate inputs', () => {
   test('empty entity map returns empty matches', () => {
     const map = new EntityMap();

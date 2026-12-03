@@ -16,6 +16,7 @@ import { PasteInterceptor, type ComposerMatch } from './paste-interceptor';
 import { decidePasteOwner, describePaste } from './paste-coordinator';
 import { FileUploadInterceptor } from './file-upload-interceptor';
 import { FileGuardFlow } from './file-guard-flow';
+import { createModalTurnQueue } from './modal-turn';
 import { sendRuntimeMessageBestEffort } from './runtime-messaging';
 import { shouldShowCriticalLocalAiModal } from './critical-local-ai-modal-status';
 import { ResponseObserver, collectResponseText } from './response-observer';
@@ -72,7 +73,11 @@ import {
   type ReplacementMode,
   emptyVaultData,
   loadIdentityVault,
-  saveIdentityVault,
+  cloneVaultData,
+  commitIdentityVaultIfUnchanged,
+  mergeVaultChanges,
+  transactIdentityVault,
+  vaultFingerprint,
   findRecord,
   activeReplacement,
   normalizeKey,
@@ -194,6 +199,28 @@ const pasteInterceptorReady = new Promise<void>((resolve) => {
  * options page or another tab is visible here without a reload).
  */
 let identityVault: IdentityVaultData = emptyVaultData();
+
+/**
+ * One dialog of the extension at a time. A paste review and a file review can
+ * fall due together — a clipboard with text and a file in it — and stacked
+ * dialogs share one keyboard. With nothing else open a dialog takes its turn
+ * synchronously and opens exactly as before; see `modal-turn.ts`.
+ */
+const modalTurns = createModalTurnQueue();
+
+function isModalTurnBusy(): boolean {
+  return modalTurns.isBusy();
+}
+
+function runModalTurn<T>(task: () => Promise<T>): Promise<T> {
+  return modalTurns.run(task);
+}
+
+/**
+ * Counts pastes taken for review. A review that had to wait its turn checks
+ * it before opening: if it has moved, a newer paste owns the message box.
+ */
+let pasteGeneration = 0;
 
 /** Whether attached files are held for review right now. */
 function fileGuardActive(): boolean {
@@ -810,6 +837,83 @@ function makePreviewResolverFactory(
   };
 }
 
+/** Vault writes this page has started and not yet seen settle. */
+let pendingVaultCommits = 0;
+/** One of them did not reach storage; memory holds records storage lacks. */
+let vaultCommitLost = false;
+
+/**
+ * Follow a vault write to its end.
+ *
+ * While one is under way, storage events about the vault are not adopted:
+ * they can describe a state older than what this page holds in memory, and a
+ * paste arriving then would number its identities from the older state. Once
+ * the last write settles, memory is brought level with storage in one step —
+ * unless a write was lost, in which case memory is the only copy of what the
+ * page's own replacements mean and is kept.
+ */
+function trackVaultCommit<T>(work: Promise<T>, lost: (result: T) => boolean): Promise<T> {
+  pendingVaultCommits += 1;
+  const settle = (failed: boolean): void => {
+    if (failed) vaultCommitLost = true;
+    pendingVaultCommits -= 1;
+    if (pendingVaultCommits > 0) return;
+    const adopt = !vaultCommitLost;
+    vaultCommitLost = false;
+    if (adopt) void adoptStoredVault();
+  };
+  work.then(
+    (result) => settle(lost(result)),
+    () => settle(true),
+  );
+  return work;
+}
+
+async function adoptStoredVault(): Promise<void> {
+  if (!settings?.identityVaultEnabled) return;
+  let stored: IdentityVaultData;
+  try {
+    stored = await loadIdentityVault();
+  } catch {
+    return;
+  }
+  if (pendingVaultCommits > 0 || !settings?.identityVaultEnabled) return;
+  if (vaultFingerprint(stored) === vaultFingerprint(identityVault)) return;
+  identityVault = stored;
+  rebuildScope();
+}
+
+/**
+ * Save what a paste did to the vault, without undoing what anyone else did.
+ *
+ * The paste is already in the message box, so its replacements are fixed.
+ * If storage still holds the vault the paste started from, the paste's vault
+ * is written as it is. If another tab or the options page has written since,
+ * the paste's records and use counts are carried over onto what is stored
+ * now, and that is written instead — and tried again for as long as storage
+ * keeps moving. The one thing never done is to write over it blind.
+ */
+function persistPasteVault(base: IdentityVaultData, mine: IdentityVaultData): void {
+  const baseFingerprint = vaultFingerprint(base);
+  const snapshot = cloneVaultData(mine);
+  void trackVaultCommit(
+    transactIdentityVault<void>((latest) => ({
+      ok: true,
+      vault:
+        vaultFingerprint(latest) === baseFingerprint
+          ? snapshot
+          : mergeVaultChanges(base, snapshot, latest),
+      value: undefined,
+    })),
+    (result) => !result.committed,
+  ).then(
+    (result) => {
+      if (!result.committed) console.error('[PG:content] vault save failed: storage kept changing');
+    },
+    (err) => console.error('[PG:content] vault save failed', err),
+  );
+}
+
 /**
  * Anonymise the approved spans, updating the entity map and — when it is on —
  * the identity vault. Returns the text to put in the message box.
@@ -823,19 +927,20 @@ function anonymizeApproved(originalText: string, approvedSpans: PiiSpan[]): stri
     // records for first-time PII, writes back to storage so
     // subsequent pastes (in any provider, any session) see the
     // same canonical replacements.
+    // Worked on a copy, so the vault this paste started from is still here
+    // to say what the paste changed.
+    const base = identityVault;
     const result = anonymizeWithVault(
       originalText,
       approvedSpans,
-      identityVault,
+      cloneVaultData(base),
       settings.defaultReplacementMode,
       entityMap,
     );
     entityMap = result.entityMap;
     identityVault = result.vaultData;
     // Persist vault asynchronously — paste should not block on it.
-    saveIdentityVault(identityVault).catch((err) =>
-      console.error('[PG:content] vault save failed', err),
-    );
+    persistPasteVault(base, identityVault);
     return result.text;
   }
 
@@ -884,7 +989,94 @@ function openReviewOverlay(
   outcome: ReviewOutcomeCallbacks,
   context: OverlayContext,
 ): void {
-  const overlay = new ReviewOverlay(
+  // Nothing else is open — always the case with document upload review off:
+  // the pop-up opens here and now, as it always has, and holds the turn until
+  // it has been answered.
+  if (!isModalTurnBusy()) {
+    mountReviewOverlay(originalText, spans, timings, outcome, context, modalTurns.hold());
+    return;
+  }
+
+  // A file review or one of its questions is on screen. This pop-up waits
+  // for it instead of opening on top. If the user pastes again meanwhile,
+  // the newer paste has taken over the message box's held state and this
+  // review has nothing left to act on, so it is not opened at all.
+  const generation = pasteGeneration;
+  void runModalTurn(
+    () =>
+      new Promise<void>((done) => {
+        if (generation !== pasteGeneration) {
+          if (settings?.debug) console.log('[PG:content] Queued review superseded by a newer paste');
+          done();
+          return;
+        }
+        mountReviewOverlay(originalText, spans, timings, outcome, context, done);
+      }),
+  ).catch((error) => console.error('[PG:content] Review pop-up could not be opened', error));
+}
+
+/**
+ * Build and show the pop-up. `release` gives the modal turn back and is
+ * called exactly when the pop-up has been answered — after the follow-up
+ * question a cancel can ask, since that is a dialog too.
+ */
+function mountReviewOverlay(
+  originalText: string,
+  spans: PiiSpan[],
+  timings: Timings,
+  outcome: ReviewOutcomeCallbacks,
+  context: OverlayContext,
+  release: () => void,
+): void {
+  let overlay: ReviewOverlay;
+  try {
+    overlay = buildReviewOverlay(
+      originalText,
+      spans,
+      timings,
+      {
+        onConfirm: (approved) => {
+          try {
+            outcome.onConfirm(approved);
+          } finally {
+            release();
+          }
+        },
+        onPasteOriginal: () => {
+          try {
+            outcome.onPasteOriginal();
+          } finally {
+            release();
+          }
+        },
+        onCancel: () => {
+          let pending: unknown;
+          try {
+            pending = outcome.onCancel();
+          } catch (error) {
+            release();
+            throw error;
+          }
+          void Promise.resolve(pending).then(release, release);
+        },
+      },
+      context,
+    );
+    overlay.show(noticeAnchor());
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
+function buildReviewOverlay(
+  originalText: string,
+  spans: PiiSpan[],
+  timings: Timings,
+  outcome: ReviewOutcomeCallbacks,
+  context: OverlayContext,
+): ReviewOverlay {
+  return new ReviewOverlay(
     originalText,
     spans,
     {
@@ -946,8 +1138,6 @@ function openReviewOverlay(
       : undefined,
     { context, autoMode: isAutoMode(settings) },
   );
-
-  overlay.show(noticeAnchor());
 }
 
 /**
@@ -996,16 +1186,17 @@ function handleDetectedPii(
       interceptor.pasteOriginal(originalText);
     },
 
-    onCancel: () => {
-      void chooseAfterExplicitScanCancel().then((decision) => {
+    // Returned, not fired off: the question a cancel can ask is a dialog of
+    // its own, and the review's modal turn lasts until it is answered.
+    onCancel: () =>
+      chooseAfterExplicitScanCancel().then((decision) => {
         if (decision === 'paste-original') {
           interceptor.pasteOriginal(originalText);
         }
         if (settings.debug) {
           console.log(`[PG:content] Overlay cancelled, ${decision === 'paste-original' ? 'original pasted' : 'nothing pasted'}`);
         }
-      });
-    },
+      }),
   }, 'paste');
 }
 
@@ -1077,6 +1268,7 @@ const interceptor = new PasteInterceptor(adapter, {
   onAnalyzing: () => {
     // A new paste supersedes the last one: its Undo would now be ambiguous
     // about which text it means.
+    pasteGeneration += 1;
     autoMode.dismissNotice();
     scanningIndicator?.stop();
     scanningIndicator = new ScanningIndicator(settings.theme, () => {
@@ -1112,7 +1304,8 @@ const interceptor = new PasteInterceptor(adapter, {
     }
   },
 
-  onExplicitCancelDecision: async () => chooseAfterExplicitScanCancel(),
+  // A dialog like any other: it waits for one that is already open.
+  onExplicitCancelDecision: async () => runModalTurn(() => chooseAfterExplicitScanCancel()),
 
   onComposerLookup: reportComposerLookup,
 }, {
@@ -1148,10 +1341,17 @@ const fileGuardFlow: FileGuardFlow = new FileGuardFlow({
   getVault: () => identityVault,
   // Straight from storage: what another tab saved while a review was open.
   loadFreshVault: () => loadIdentityVault(),
-  commitVault: async (vault) => {
-    identityVault = vault;
-    await saveIdentityVault(vault);
-  },
+  // Written only if storage still holds the vault the files were rebuilt on.
+  // When it does not, the flow is told what storage holds and rebuilds.
+  commitVault: (vault, expectedBase) =>
+    trackVaultCommit(
+      commitIdentityVaultIfUnchanged(vault, expectedBase ?? identityVault).then((result) => {
+        if (result.committed) identityVault = result.vault;
+        return result;
+      }),
+      () => false,
+    ),
+  withModalTurn: runModalTurn,
   getEntityMap: () => entityMap,
   commitEntityMap: (next) => {
     entityMap = next;
@@ -1342,7 +1542,10 @@ function watchStorage(): void {
     // A page that has never been activated holds no vault and shows no chip;
     // activation reads both fresh when it happens.
     const activated = pageActivation !== null;
-    if (activated && changes['pg_identity_vault']) {
+    // While a write of this page's own is under way the event may describe
+    // an older vault than the one in memory; `trackVaultCommit` catches up
+    // with storage when the write settles.
+    if (activated && changes['pg_identity_vault'] && pendingVaultCommits === 0) {
       const next = changes['pg_identity_vault'].newValue;
       if (next && Array.isArray(next.records)) {
         identityVault = next;

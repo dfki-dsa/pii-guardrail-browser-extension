@@ -55,8 +55,24 @@ export interface FileGuardFlowDeps {
    * minutes, and another tab may have saved identities in the meantime.
    */
   loadFreshVault: () => Promise<IdentityVaultData>;
-  /** Adopt and persist the vault. Called once per action, and only after a file was rebuilt. */
-  commitVault: (vault: IdentityVaultData) => Promise<void>;
+  /**
+   * Adopt and persist the vault, and only after a file was rebuilt.
+   * `expectedBase` is the vault the rebuild started from. An implementation
+   * that can tell storage has moved on since answers `committed: false` with
+   * what storage holds now, and writes nothing; the files are then rebuilt on
+   * that vault and the commit is tried again. Resolving with nothing means
+   * the vault was saved.
+   */
+  commitVault: (
+    vault: IdentityVaultData,
+    expectedBase?: IdentityVaultData,
+  ) => Promise<void | { committed: true; vault?: IdentityVaultData } | { committed: false; currentVault: IdentityVaultData }>;
+  /**
+   * Run something that shows a dialog once no other dialog of the extension
+   * is open, and keep others waiting until it is answered. Without it every
+   * dialog opens at once, as in tests that have nothing else on the page.
+   */
+  withModalTurn?: <T>(show: () => Promise<T>) => Promise<T>;
   getEntityMap: () => EntityMap;
   commitEntityMap: (entityMap: EntityMap) => void;
   /** Add replacement tokens to the tab ledger and file them, as after a paste. */
@@ -98,6 +114,20 @@ interface ApprovedFile {
   approvedSpans: SegmentSpan[];
 }
 
+/** One attempt at rebuilding the approved files of an action. */
+interface FileRebuild {
+  /** The vault with this attempt's records in it; undefined with the vault off. */
+  vault: IdentityVaultData | undefined;
+  entityMap: EntityMap;
+  outputs: Array<{ order: number; file: File }>;
+  failed: Array<{ entry: ApprovedFile; reason: string }>;
+  replacedCount: number;
+  tokens: Set<string>;
+}
+
+/** How often the files are rebuilt on a newer vault before giving up. */
+const MAX_VAULT_COMMIT_ATTEMPTS = 8;
+
 function isExtensionReloadError(message: string): boolean {
   const normalized = message.toLowerCase();
   return normalized.includes('context invalidated') || normalized.includes('receiving end does not exist');
@@ -113,11 +143,13 @@ export class FileGuardFlow {
   private readonly deps: FileGuardFlowDeps;
   private readonly prepare: (file: File) => Promise<PrepareResult>;
   private readonly detect: DetectPiiFn;
+  private readonly withModalTurn: <T>(show: () => Promise<T>) => Promise<T>;
   /** Actions are handled one at a time, in the order they were held. */
   private queue: Promise<void> = Promise.resolve();
 
   constructor(deps: FileGuardFlowDeps) {
     this.deps = deps;
+    this.withModalTurn = deps.withModalTurn ?? ((show) => show());
     this.prepare = deps.prepare ?? prepareFile;
     this.detect = deps.detect ?? createRuntimeDetect(deps.getSettings);
   }
@@ -249,7 +281,9 @@ export class FileGuardFlow {
       const scanned = await this.scanWithRetry(prepared, settings);
       if (scanned === 'reload') {
         this.cancelDrop(held);
-        await showFileFailureDialog({ kind: 'extension-reloaded', name: prepared.name, theme });
+        await this.withModalTurn(() =>
+          showFileFailureDialog({ kind: 'extension-reloaded', name: prepared.name, theme }),
+        );
         return;
       }
       if (scanned === 'omit') {
@@ -270,7 +304,7 @@ export class FileGuardFlow {
         continue;
       }
 
-      const decision = await new FileReviewOverlay(
+      const overlay = new FileReviewOverlay(
         {
           fileName: prepared.name,
           format: prepared.format,
@@ -306,7 +340,9 @@ export class FileGuardFlow {
           onAddToAllowlist: this.deps.addToAllowlist,
           onAddToBlocklist: this.deps.addToBlocklist,
         },
-      ).show();
+      );
+      // Not on top of a paste review that is still open, and not under one.
+      const decision = await this.withModalTurn(() => overlay.show());
 
       if (decision.action === 'cancel') {
         outcome.notUploaded.push(prepared.name);
@@ -336,10 +372,18 @@ export class FileGuardFlow {
     // same one, and a new identity is numbered after it.
     if (approved.length > 0) {
       const settings = this.deps.getSettings();
-      let vault: IdentityVaultData | undefined;
+      const vaultSaveFailed = (): void => {
+        this.cancelDrop(held);
+        showFileNotice({
+          message: 'Privacy Guardrail could not save its identity vault, so nothing was uploaded.',
+          theme,
+        });
+      };
+
+      let baseVault: IdentityVaultData | undefined;
       if (settings.identityVaultEnabled) {
         try {
-          vault = await this.deps.loadFreshVault();
+          baseVault = await this.deps.loadFreshVault();
         } catch (error) {
           console.error('[PG:content] vault read failed', error instanceof Error ? error.message : error);
           this.cancelDrop(held);
@@ -350,60 +394,104 @@ export class FileGuardFlow {
           return;
         }
       }
-      let entityMap = this.deps.getEntityMap();
-      let rebuiltAny = false;
-      const failed: Array<{ entry: ApprovedFile; reason: string }> = [];
 
-      for (const entry of approved) {
-        const sanitized = sanitizePreparedFile(entry.prepared, entry.approvedSpans, {
-          ...(vault ? { vault } : {}),
-          defaultMode: settings.defaultReplacementMode,
-          entityMap,
-        });
-        if (!sanitized.ok) {
-          // The vault changed under this file in a way its structure cannot
-          // take. It left the vault and the map exactly as they were.
-          failed.push({ entry, reason: sanitized.reason });
+      // Reading the vault and saving it are two steps, and another tab can
+      // save between them. The save says which vault the files were rebuilt
+      // on; when storage has moved on it is refused, and every approved file
+      // is rebuilt from scratch on what storage holds now. Nothing from a
+      // refused attempt is kept: its placeholders may belong to someone else.
+      let committed: FileRebuild | null = null;
+      for (let attempt = 1; attempt <= MAX_VAULT_COMMIT_ATTEMPTS; attempt++) {
+        const rebuild = this.rebuildApproved(approved, baseVault, settings.defaultReplacementMode);
+
+        if (rebuild.outputs.length === 0 || !rebuild.vault) {
+          committed = rebuild;
+          break;
+        }
+
+        let result: Awaited<ReturnType<FileGuardFlowDeps['commitVault']>>;
+        try {
+          result = await this.deps.commitVault(rebuild.vault, baseVault);
+        } catch (error) {
+          // Without the vault the tokens in the file could never be restored.
+          console.error('[PG:content] vault save failed', error instanceof Error ? error.message : error);
+          vaultSaveFailed();
+          return;
+        }
+        if (result && typeof result === 'object' && result.committed === false) {
+          baseVault = result.currentVault;
           continue;
         }
-
-        // Adopt the copies this file worked on.
-        if (sanitized.vault) vault = sanitized.vault;
-        entityMap = sanitized.entityMap;
-        rebuiltAny = true;
-        const output = toOutputFile(entry.prepared, sanitized);
-        outcome.upload.push({ order: entry.order, file: output });
-        outcome.sanitized.push(output);
-        outcome.replacedCount += sanitized.replacedCount;
-        for (const token of sanitized.tokens) outcome.tokens.add(token);
+        committed = rebuild;
+        break;
       }
 
-      if (rebuiltAny) {
-        if (vault) {
-          try {
-            await this.deps.commitVault(vault);
-          } catch (error) {
-            // Without the vault the tokens in the file could never be restored.
-            console.error('[PG:content] vault save failed', error instanceof Error ? error.message : error);
-            this.cancelDrop(held);
-            showFileNotice({
-              message: 'Privacy Guardrail could not save its identity vault, so nothing was uploaded.',
-              theme,
-            });
-            return;
-          }
-        }
-        this.deps.commitEntityMap(entityMap);
+      if (!committed) {
+        // Storage kept changing under every attempt. Uploading a file whose
+        // placeholders were never saved would make it impossible to restore.
+        console.error('[PG:content] vault save failed: storage changed during every attempt');
+        vaultSaveFailed();
+        return;
       }
+
+      if (committed.outputs.length > 0) this.deps.commitEntityMap(committed.entityMap);
+      for (const output of committed.outputs) {
+        outcome.upload.push({ order: output.order, file: output.file });
+        outcome.sanitized.push(output.file);
+      }
+      outcome.replacedCount += committed.replacedCount;
+      for (const token of committed.tokens) outcome.tokens.add(token);
 
       // Asked only now, with the vault saved: a dialog left open between the
       // read and the save would be the stale snapshot all over again.
-      for (const { entry, reason } of failed) {
+      for (const { entry, reason } of committed.failed) {
         await this.askAfterRebuildFailure(entry, reason, outcome);
       }
     }
 
     await this.finish(held, outcome);
+  }
+
+  /**
+   * Rebuild every approved file on `baseVault` and the conversation map as
+   * they are now. Works on copies throughout and returns what it made; the
+   * caller keeps it only if the vault it produced could be saved.
+   */
+  private rebuildApproved(
+    approved: readonly ApprovedFile[],
+    baseVault: IdentityVaultData | undefined,
+    defaultMode: Settings['defaultReplacementMode'],
+  ): FileRebuild {
+    const rebuild: FileRebuild = {
+      vault: baseVault,
+      entityMap: this.deps.getEntityMap(),
+      outputs: [],
+      failed: [],
+      replacedCount: 0,
+      tokens: new Set(),
+    };
+
+    for (const entry of approved) {
+      const sanitized = sanitizePreparedFile(entry.prepared, entry.approvedSpans, {
+        ...(rebuild.vault ? { vault: rebuild.vault } : {}),
+        defaultMode,
+        entityMap: rebuild.entityMap,
+      });
+      if (!sanitized.ok) {
+        // The vault changed under this file in a way its structure cannot
+        // take. It left the vault and the map exactly as they were.
+        rebuild.failed.push({ entry, reason: sanitized.reason });
+        continue;
+      }
+
+      // Adopt the copies this file worked on.
+      if (sanitized.vault) rebuild.vault = sanitized.vault;
+      rebuild.entityMap = sanitized.entityMap;
+      rebuild.outputs.push({ order: entry.order, file: toOutputFile(entry.prepared, sanitized) });
+      rebuild.replacedCount += sanitized.replacedCount;
+      for (const token of sanitized.tokens) rebuild.tokens.add(token);
+    }
+    return rebuild;
   }
 
   /** A file that cannot be rewritten safely: the original by explicit choice, or nothing. */
@@ -412,13 +500,15 @@ export class FileGuardFlow {
     reason: string,
     outcome: Outcome,
   ): Promise<void> {
-    const choice = await showFileFailureDialog({
-      kind: 'rebuild-failed',
-      name: entry.prepared.name,
-      detail: reason,
-      canUploadOriginal: true,
-      theme: this.deps.getSettings().theme,
-    });
+    const choice = await this.withModalTurn(() =>
+      showFileFailureDialog({
+        kind: 'rebuild-failed',
+        name: entry.prepared.name,
+        detail: reason,
+        canUploadOriginal: true,
+        theme: this.deps.getSettings().theme,
+      }),
+    );
     if (choice === 'upload-original') {
       outcome.upload.push({ order: entry.order, file: entry.file });
       outcome.unreviewed.push(entry.prepared.name);
@@ -441,7 +531,9 @@ export class FileGuardFlow {
       kind === 'image' ? settings.unsupportedImageBehavior : settings.unsupportedFileBehavior;
 
     if (behavior === 'ask') {
-      const answer = await showUnsupportedFileDialog({ names, kind, reason, theme: settings.theme });
+      const answer = await this.withModalTurn(() =>
+        showUnsupportedFileDialog({ names, kind, reason, theme: settings.theme }),
+      );
       behavior = answer.decision === 'upload-unreviewed' ? 'upload-unreviewed' : 'block';
       if (answer.remember) {
         await this.deps
@@ -500,12 +592,14 @@ export class FileGuardFlow {
       if (result.status === 'canceled') return 'omit';
       if (isExtensionReloadError(result.error)) return 'reload';
 
-      const choice = await showFileFailureDialog({
-        kind: 'scan-failed',
-        name: prepared.name,
-        canUploadOriginal: true,
-        theme: settings.theme,
-      });
+      const choice = await this.withModalTurn(() =>
+        showFileFailureDialog({
+          kind: 'scan-failed',
+          name: prepared.name,
+          canUploadOriginal: true,
+          theme: settings.theme,
+        }),
+      );
       if (choice === 'retry') continue;
       return choice === 'upload-original' ? 'original' : 'omit';
     }
@@ -561,15 +655,17 @@ export class FileGuardFlow {
     if (result.status === 'failed') {
       this.cancelDrop(held);
       const hasCopy = outcome.sanitized.length > 0;
-      const choice = await showFileFailureDialog({
-        kind: 'reinject-failed',
-        name: listNames(files.map((file) => file.name)),
-        detail: hasCopy
-          ? 'You can save the sanitized copy and attach it yourself.'
-          : 'To attach it without review, turn off document upload review in Privacy Guardrail and attach it again.',
-        canSaveCopy: hasCopy,
-        theme,
-      });
+      const choice = await this.withModalTurn(() =>
+        showFileFailureDialog({
+          kind: 'reinject-failed',
+          name: listNames(files.map((file) => file.name)),
+          detail: hasCopy
+            ? 'You can save the sanitized copy and attach it yourself.'
+            : 'To attach it without review, turn off document upload review in Privacy Guardrail and attach it again.',
+          canSaveCopy: hasCopy,
+          theme,
+        }),
+      );
       if (choice === 'save-copy') {
         saveCopies();
         // The saved copy carries the tokens; keep them restorable here.

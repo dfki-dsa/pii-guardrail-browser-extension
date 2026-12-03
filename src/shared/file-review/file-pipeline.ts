@@ -6,6 +6,7 @@ import {
   parseDocument,
   rebuildDocument,
   sanitizeDocument,
+  sanitizeFilenamePart,
   scanSegmentsFor,
   verifyEquivalence,
   type DecodedText,
@@ -250,13 +251,35 @@ export function restorePreparedFile(prepared: PreparedFile, vault: IdentityVault
   // separator before the number are all ignored.
   const decoded = `${prepared.segments.map((segment) => segment.value).join('\n')}\n${prepared.name}`.toLowerCase();
   const collapsed = decoded.replace(/[\s_\-[\]]+/g, '');
+  const nameLower = prepared.name.toLowerCase();
+
+  // A synthetic value cannot always be written into a file name as it is:
+  // `J/P: "Park"` went out as `J_P_ _Park_`, each character a file name may
+  // not hold replaced by an underscore. That spelling is what a file coming
+  // back carries in its name, so it is a reverse key too — for the name only.
+  const filenameAliases = new Map<IdentityRecord, string>();
+  const aliasOriginals = new Map<string, Set<string>>();
+  for (const record of vault.records) {
+    if (record.syntheticValue.length === 0) continue;
+    const alias = sanitizeFilenamePart(record.syntheticValue);
+    // Nothing but underscores and spaces would match any underscore at all.
+    if (alias === record.syntheticValue || !/[^\s_]/u.test(alias)) continue;
+    filenameAliases.set(record, alias);
+    const originals = aliasOriginals.get(alias) ?? new Set<string>();
+    originals.add(record.originalText);
+    aliasOriginals.set(alias, originals);
+  }
+
   const relevant: IdentityVaultData = {
     ...vault,
-    records: vault.records.filter(
-      (record) =>
+    records: vault.records.filter((record) => {
+      const alias = filenameAliases.get(record);
+      return (
         collapsed.includes(record.placeholder.toLowerCase().replace(/[\s_\-[\]]+/g, '')) ||
-        (record.syntheticValue.length > 0 && decoded.includes(record.syntheticValue.toLowerCase())),
-    ),
+        (record.syntheticValue.length > 0 && decoded.includes(record.syntheticValue.toLowerCase())) ||
+        (alias !== undefined && nameLower.includes(alias.toLowerCase()))
+      );
+    }),
   };
 
   // Both forms of a record are reverse keys: the placeholder, matched in the
@@ -270,19 +293,35 @@ export function restorePreparedFile(prepared: PreparedFile, vault: IdentityVault
   }
   const entityMap = new EntityMap(reverse);
 
+  // The file name's own map adds the file-name spellings. One that two
+  // different originals share says nothing about which is meant, and one that
+  // is some record's value as written already has its meaning; neither is added.
+  const filenameReverse: StoredEntityMap = { ...reverse };
+  for (const record of relevant.records) {
+    const alias = filenameAliases.get(record);
+    if (alias === undefined || alias in reverse) continue;
+    if ((aliasOriginals.get(alias)?.size ?? 0) > 1) continue;
+    filenameReverse[alias] = record.originalText;
+  }
+  const filenameEntityMap = new EntityMap(filenameReverse);
+
   const replacements: SegmentReplacement[] = [];
   let restoredName = prepared.name;
   if (relevant.records.length > 0) {
     for (const segment of prepared.segments) {
       if (segment.value.length === 0) continue;
+      if (segment.role === 'filename') {
+        // In a name an underscore separates words: `Jordan Park_notes`.
+        const restored = resolveText(segment.value, filenameEntityMap, { underscoreAsBoundary: true }).deAnonText;
+        if (restored === segment.value) continue;
+        const extension = prepared.name.slice(segment.value.length);
+        const stem = sanitizeFilenamePart(restored);
+        restoredName = `${/^[\s.]*$/.test(stem) ? 'file' : stem}${extension}`;
+        continue;
+      }
       const restored = resolveText(segment.value, entityMap).deAnonText;
       if (restored === segment.value) continue;
-      if (segment.role === 'filename') {
-        const extension = prepared.name.slice(segment.value.length);
-        restoredName = `${restored.replace(/[/\\:*?"<>|\u0000-\u001f\u007f]/g, '_')}${extension}`;
-      } else {
-        replacements.push({ segmentIndex: segment.index, value: restored });
-      }
+      replacements.push({ segmentIndex: segment.index, value: restored });
     }
   }
 

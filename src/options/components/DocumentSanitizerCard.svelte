@@ -1,8 +1,7 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { get, type Writable } from 'svelte/store';
-	import { EntityMap } from '../../shared/entity-map';
-	import { scanDocument, splitFilename, type SegmentSpan } from '../../shared/file-formats';
+	import { scanDocument, splitFilename } from '../../shared/file-formats';
 	import {
 		createRuntimeDetect,
 		prepareFile,
@@ -11,8 +10,9 @@
 		unsupportedReasonText,
 		type PreparedFile,
 	} from '../../shared/file-review/file-pipeline';
-	import { loadIdentityVault, type IdentityVaultData } from '../../shared/identity-vault';
+	import type { IdentityVaultData } from '../../shared/identity-vault';
 	import type { Settings } from '../../shared/message-types';
+	import { createSanitizerSaver, type SanitizerSaveDeps } from '../document-sanitizer-save';
 	import { downloadFile } from '../../ui/file-guard-dialogs/file-guard-dialogs';
 	import {
 		FILE_REVIEW_STYLES,
@@ -25,11 +25,11 @@
 	let {
 		settings,
 		vaultData,
-		commitVault,
+		transactVault,
 	}: {
 		settings: Writable<Settings | null>;
 		vaultData: Writable<IdentityVaultData>;
-		commitVault: (vault: IdentityVaultData) => Promise<void>;
+		transactVault: SanitizerSaveDeps['transactVault'];
 	} = $props();
 
 	type Mode = 'sanitize' | 'restore';
@@ -48,9 +48,6 @@
 
 	let review: FileReviewHandle | null = null;
 	let scanAbort: AbortController | null = null;
-	// With cross-session memory off there is no vault to number against; one
-	// map per visit keeps tokens consistent across the files sanitized here.
-	let sessionMap = new EntityMap();
 
 	function say(text: string, tone: 'info' | 'error' = 'info'): void {
 		message = text;
@@ -58,17 +55,31 @@
 	}
 
 	function closeReview(): void {
+		// Whatever save was under way for this review stops where it is.
+		saver.invalidate();
 		review?.destroy();
 		review = null;
 		reviewHost?.replaceChildren();
 		phase = 'idle';
 	}
 
+	// Saving takes a vault read and a vault write. The saver ties each save to
+	// the review it was confirmed in, so one that finishes after its review was
+	// closed or replaced downloads nothing and leaves the page alone.
+	const saver = createSanitizerSaver({
+		vaultEnabled: () => vaultOn,
+		transactVault: (apply) => transactVault(apply),
+		download: downloadFile,
+		say,
+		closeReview,
+	});
+
 	function cancelScan(): void {
 		scanAbort?.abort();
 	}
 
 	onDestroy(() => {
+		saver.destroy();
 		scanAbort?.abort();
 		review?.destroy();
 	});
@@ -160,7 +171,7 @@
 		const context = () => ({
 			...(vaultOn ? { vault: get(vaultData) } : {}),
 			defaultMode: current.defaultReplacementMode,
-			entityMap: sessionMap,
+			entityMap: saver.entityMap(),
 		});
 
 		const mountPoint = document.createElement('div');
@@ -197,66 +208,17 @@
 							}
 						: { ok: false, reason: trial.reason, filename: prepared.name, newIdentities: 0, typeChanges: 0, formulaGuarded: 0 };
 				},
+				// The vault is saved before the file is, and the file is rebuilt on
+				// the vault as storage holds it at that moment; see the saver.
 				onConfirm: (spans) => {
-					void confirm(prepared, spans, current);
+					void saver.confirm(prepared, spans, current);
 				},
 				onUploadOriginal: () => closeReview(),
 				onCancel: () => closeReview(),
 			},
 			{ confirm: 'Download sanitized file', original: null, cancel: 'Close' },
 		);
-	}
-
-	/**
-	 * Rebuild against the vault as it is in storage now, not the copy this page
-	 * has held since it loaded or since the review opened: a chat tab may have
-	 * saved identities in the meantime, and writing the older copy back would
-	 * drop them and hand their placeholders to someone else.
-	 */
-	async function confirm(prepared: PreparedFile, spans: readonly SegmentSpan[], current: Settings): Promise<void> {
-		let latest: IdentityVaultData | undefined;
-		try {
-			latest = vaultOn ? await loadIdentityVault() : undefined;
-		} catch (error) {
-			say(`The identity vault could not be read, so no file was written: ${error instanceof Error ? error.message : String(error)}`, 'error');
-			return;
-		}
-		await finish(
-			prepared,
-			spans.length,
-			sanitizePreparedFile(prepared, spans, {
-				...(latest ? { vault: latest } : {}),
-				defaultMode: current.defaultReplacementMode,
-				entityMap: sessionMap,
-			}),
-		);
-	}
-
-	async function finish(
-		prepared: PreparedFile,
-		selected: number,
-		result: ReturnType<typeof sanitizePreparedFile>,
-	): Promise<void> {
-		if (!result.ok) {
-			say(`${prepared.name} could not be rewritten safely: ${result.reason}`, 'error');
-			return;
-		}
-		if (selected === 0) {
-			say('Nothing was selected, so there is nothing to replace.');
-			return;
-		}
-		try {
-			// The vault is saved before the file is: a sanitized copy whose
-			// tokens were never stored could not be restored.
-			if (result.vault) await commitVault(result.vault);
-			sessionMap = result.entityMap;
-		} catch (error) {
-			say(`The identity vault could not be saved, so no file was written: ${error instanceof Error ? error.message : String(error)}`, 'error');
-			return;
-		}
-		downloadFile(new Blob([result.bytes as BlobPart], { type: prepared.mimeType }), result.filename);
-		closeReview();
-		say(`Saved ${result.filename} with ${result.replacedCount} ${result.replacedCount === 1 ? 'item' : 'items'} replaced.`);
+		saver.attach(review);
 	}
 
 	function onPicked(event: Event & { currentTarget: HTMLInputElement }): void {

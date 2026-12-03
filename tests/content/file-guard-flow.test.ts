@@ -3,6 +3,7 @@
 import '../helpers/jsdom-globals';
 import { FileGuardFlow, type FileGuardFlowDeps } from '../../src/content/file-guard-flow';
 import { FileUploadInterceptor, type HeldUpload, type ReinjectOutcome } from '../../src/content/file-upload-interceptor';
+import { createModalTurnQueue } from '../../src/content/modal-turn';
 import { DEFAULT_SETTINGS } from '../../src/shared/constants';
 import { EntityMap } from '../../src/shared/entity-map';
 import type { DetectPiiFn, WindowDetection } from '../../src/shared/file-formats';
@@ -63,7 +64,10 @@ interface Harness {
   dispatchDragLeave: jest.Mock;
   /** What storage holds. Defaults to the tab's own copy: no other tab wrote. */
   loadFreshVault: jest.Mock<Promise<IdentityVaultData>, []>;
-  commitVault: jest.Mock<Promise<void>, [IdentityVaultData]>;
+  commitVault: jest.Mock<
+    ReturnType<FileGuardFlowDeps['commitVault']>,
+    Parameters<FileGuardFlowDeps['commitVault']>
+  >;
   commitEntityMap: jest.Mock<void, [EntityMap]>;
   recordTokens: jest.Mock<void, [readonly string[]]>;
   updateSettings: jest.Mock<Promise<void>, [Partial<Settings>]>;
@@ -71,7 +75,7 @@ interface Harness {
   hold: (files: File[], entry?: HeldUpload['entry']) => Promise<void>;
 }
 
-function harness(settingsPatch: Partial<Settings> = {}): Harness {
+function harness(settingsPatch: Partial<Settings> = {}, depsPatch: Partial<FileGuardFlowDeps> = {}): Harness {
   const h = {} as Harness;
   h.settings = { ...DEFAULT_SETTINGS, fileUploadGuardEnabled: true, ...settingsPatch };
   h.vault = emptyVaultData();
@@ -81,7 +85,10 @@ function harness(settingsPatch: Partial<Settings> = {}): Harness {
   h.confirmAttached = jest.fn<Promise<boolean>, [readonly string[]]>(() => Promise.resolve(true));
   h.dispatchDragLeave = jest.fn();
   h.loadFreshVault = jest.fn(async () => JSON.parse(JSON.stringify(h.vault)) as IdentityVaultData);
-  h.commitVault = jest.fn(async (vault: IdentityVaultData) => {
+  h.commitVault = jest.fn<
+    ReturnType<FileGuardFlowDeps['commitVault']>,
+    Parameters<FileGuardFlowDeps['commitVault']>
+  >(async (vault: IdentityVaultData) => {
     h.vault = vault;
   });
   h.commitEntityMap = jest.fn((map: EntityMap) => {
@@ -120,6 +127,7 @@ function harness(settingsPatch: Partial<Settings> = {}): Harness {
     prepare: async (file) =>
       prepareFileFromBytes(file, new TextEncoder().encode(contents.get(file) ?? '')),
     detect: h.detect as unknown as DetectPiiFn,
+    ...depsPatch,
   };
   h.flow = new FileGuardFlow(deps);
   h.hold = (files, entry = 'input') => h.flow.handle(heldUpload(files, entry));
@@ -540,6 +548,117 @@ describe('FileGuardFlow', () => {
       expect(h.commitVault).toHaveBeenCalledTimes(1);
     });
 
+    describe('a save that is refused because storage changed after the vault was read', () => {
+      test('rebuilds the file on what storage holds, saves again, and uploads that file', async () => {
+        const h = emailHarness();
+        // Read: empty. Then another tab saves `[EMAIL_1]` before this one does.
+        const stored = vaultAfterOtherTab();
+        h.commitVault.mockImplementationOnce(async () => ({ committed: false, currentVault: stored }));
+
+        const done = h.hold([makeFile('a.txt', `Write to ${MINE}.`)]);
+        await click(REVIEW, 'pg-file-confirm-btn');
+        await done;
+
+        expect(h.loadFreshVault).toHaveBeenCalledTimes(1);
+        expect(h.commitVault).toHaveBeenCalledTimes(2);
+
+        // The refused attempt had given the other tab's placeholder to this file.
+        const [refused, refusedBase] = h.commitVault.mock.calls[0];
+        expect(refused.records.map((record) => [record.placeholder, record.originalText])).toEqual([
+          ['[EMAIL_1]', MINE],
+        ]);
+        expect(refusedBase?.records).toEqual([]);
+
+        // The second is built on what storage held, and says so.
+        const [saved, savedBase] = h.commitVault.mock.calls[1];
+        expect(savedBase).toBe(stored);
+        expect(saved.records.map((record) => [record.placeholder, record.originalText])).toEqual([
+          ['[EMAIL_1]', OTHER],
+          ['[EMAIL_2]', MINE],
+        ]);
+        expect(saved.counters.EMAIL).toBe(2);
+        // What storage held was worked on as a copy.
+        expect(stored.records).toHaveLength(1);
+
+        // Nothing of the refused attempt reaches the page or the conversation.
+        expect(h.reinject).toHaveBeenCalledTimes(1);
+        expect(await readText(h.reinject.mock.calls[0][1][0])).toBe('Write to [EMAIL_2].');
+        expect(h.recordTokens).toHaveBeenCalledWith(['[EMAIL_2]']);
+        expect(h.commitEntityMap).toHaveBeenCalledTimes(1);
+        expect(h.entityMap.toStored()).toEqual({ '[EMAIL_2]': MINE });
+        expect(noticeText()).toContain('1 item(s) replaced in a.txt');
+      });
+
+      test('every approved file of the action is rebuilt, not only the one that collided', async () => {
+        const h = emailHarness();
+        const stored = vaultAfterOtherTab();
+        h.commitVault.mockImplementationOnce(async () => ({ committed: false, currentVault: stored }));
+
+        const done = h.hold([
+          makeFile('a.txt', `Write to ${MINE}.`),
+          makeFile('b.txt', `Copy ${MINE} and second.person@example.com.`),
+        ]);
+        await until(() => (shadowOf(REVIEW)?.textContent ?? '').includes('File 1 of 2'), 'the first review');
+        await click(REVIEW, 'pg-file-confirm-btn');
+        await until(() => (shadowOf(REVIEW)?.textContent ?? '').includes('File 2 of 2'), 'the second review');
+        await click(REVIEW, 'pg-file-confirm-btn');
+        await done;
+
+        const files = h.reinject.mock.calls[0][1];
+        expect(files).toHaveLength(2);
+        expect(await readText(files[0])).toBe('Write to [EMAIL_2].');
+        expect(await readText(files[1])).toBe('Copy [EMAIL_2] and [EMAIL_3].');
+        expect(noticeText()).toContain('3 item(s) replaced in 2 files');
+      });
+
+      test('a second refusal is followed too', async () => {
+        const h = emailHarness();
+        const first = vaultAfterOtherTab();
+        const second = vaultAfterOtherTab();
+        upsertEntity(second, { start: 0, end: 5, entity_type: 'EMAIL', score: 0.95, text: 'third.tab@example.com', source: 'regex' });
+        h.commitVault
+          .mockImplementationOnce(async () => ({ committed: false, currentVault: first }))
+          .mockImplementationOnce(async () => ({ committed: false, currentVault: second }));
+
+        const done = h.hold([makeFile('a.txt', `Write to ${MINE}.`)]);
+        await click(REVIEW, 'pg-file-confirm-btn');
+        await done;
+
+        expect(h.commitVault).toHaveBeenCalledTimes(3);
+        expect(h.commitVault.mock.calls[2][1]).toBe(second);
+        expect(await readText(h.reinject.mock.calls[0][1][0])).toBe('Write to [EMAIL_3].');
+      });
+
+      test('storage that never holds still: nothing is uploaded and the vault is not written over', async () => {
+        const h = emailHarness();
+        h.commitVault.mockImplementation(async () => ({ committed: false, currentVault: vaultAfterOtherTab() }));
+        jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+        const done = h.hold([makeFile('a.txt', `Write to ${MINE}.`)], 'drop');
+        await click(REVIEW, 'pg-file-confirm-btn');
+        await done;
+
+        expect(h.commitVault).toHaveBeenCalledTimes(8);
+        expect(h.reinject).not.toHaveBeenCalled();
+        expect(h.commitEntityMap).not.toHaveBeenCalled();
+        expect(h.recordTokens).not.toHaveBeenCalled();
+        expect(h.dispatchDragLeave).toHaveBeenCalledTimes(1);
+        expect(noticeText()).toContain('could not save its identity vault, so nothing was uploaded');
+      });
+
+      test('a save reported as committed is not repeated', async () => {
+        const h = emailHarness();
+        h.commitVault.mockImplementation(async (vault) => ({ committed: true, vault }));
+
+        const done = h.hold([makeFile('a.txt', `Write to ${MINE}.`)]);
+        await click(REVIEW, 'pg-file-confirm-btn');
+        await done;
+
+        expect(h.commitVault).toHaveBeenCalledTimes(1);
+        expect(await readText(h.reinject.mock.calls[0][1][0])).toBe('Write to [EMAIL_1].');
+      });
+    });
+
     test('a vault that cannot be read uploads nothing and saves nothing', async () => {
       const h = emailHarness();
       h.loadFreshVault.mockRejectedValue(new Error('storage unavailable'));
@@ -721,6 +840,102 @@ describe('FileGuardFlow', () => {
 
       expect(input.files).toEqual([original]);
       expect(pageSaw).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('taking turns with other dialogs', () => {
+    const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 30));
+
+    test('a file review waits while another dialog holds the turn, and opens when it is given back', async () => {
+      const turns = createModalTurnQueue();
+      const h = harness({}, { withModalTurn: turns.run });
+      // A paste review is open: the text of a clipboard that also held a file.
+      const closePasteReview = turns.hold();
+
+      const done = h.hold([makeFile('a.txt', `Call ${SENTINEL}.`)]);
+      await until(() => h.detect.mock.calls.length > 0, 'the scan');
+      await pause();
+
+      // Scanned, and due — but not on top of the review that is open.
+      expect(document.getElementById(REVIEW)).toBeNull();
+      expect(h.reinject).not.toHaveBeenCalled();
+
+      closePasteReview();
+      await click(REVIEW, 'pg-file-confirm-btn');
+      await done;
+
+      expect(await readText(h.reinject.mock.calls[0][1][0])).toBe('Call [PERSON_1].');
+      expect(turns.isBusy()).toBe(false);
+    });
+
+    test('a dialog that falls due while the file review is open waits for it', async () => {
+      const turns = createModalTurnQueue();
+      const h = harness({}, { withModalTurn: turns.run });
+
+      const done = h.hold([makeFile('a.txt', `Call ${SENTINEL}.`)]);
+      await until(() => shadowOf(REVIEW) !== null, 'the review');
+      expect(turns.isBusy()).toBe(true);
+
+      let pasteReviewOpen = false;
+      const pasteReview = turns.run(async () => {
+        pasteReviewOpen = true;
+      });
+      await pause();
+      expect(pasteReviewOpen).toBe(false);
+
+      await click(REVIEW, 'pg-file-cancel-btn');
+      await pasteReview;
+      expect(pasteReviewOpen).toBe(true);
+      // The file review was gone before the other dialog opened.
+      expect(document.getElementById(REVIEW)).toBeNull();
+      await done;
+    });
+
+    test('the unsupported-file question takes a turn', async () => {
+      const turns = createModalTurnQueue();
+      const h = harness({}, { withModalTurn: turns.run });
+      const release = turns.hold();
+
+      const done = h.hold([makeFile('report.pdf', '%PDF-1.7', 'application/pdf')]);
+      await pause();
+      expect(document.getElementById(DIALOG)).toBeNull();
+
+      release();
+      await click(DIALOG, 'pg-file-dialog-cancel');
+      await done;
+      expect(h.reinject).not.toHaveBeenCalled();
+    });
+
+    test('so do the failure questions: a failed scan, and a file that could not be attached', async () => {
+      let asked = 0;
+      const withModalTurn = <T>(show: () => Promise<T>): Promise<T> => {
+        asked += 1;
+        return show();
+      };
+      const h = harness({}, { withModalTurn });
+      h.detect.mockResolvedValueOnce({ spans: [], error: 'offscreen document closed' });
+      h.reinject.mockReturnValue({ status: 'failed', reason: 'ambiguous' });
+
+      const done = h.hold([makeFile('a.txt', `Call ${SENTINEL}.`)]);
+      await click(DIALOG, 'pg-file-dialog-retry');
+      expect(asked).toBe(1);
+      await click(REVIEW, 'pg-file-confirm-btn');
+      await until(() => asked === 3, 'the could-not-attach dialog to ask for its turn');
+      await click(DIALOG, 'pg-file-dialog-cancel');
+      await done;
+
+      // Scan failure, review, could-not-attach: three questions, three turns.
+      expect(asked).toBe(3);
+    });
+
+    test('without a turn-taker every dialog opens at once, as before', async () => {
+      const h = harness();
+
+      const done = h.hold([makeFile('a.txt', `Call ${SENTINEL}.`)]);
+      await click(REVIEW, 'pg-file-confirm-btn');
+      await done;
+
+      expect(h.reinject).toHaveBeenCalledTimes(1);
     });
   });
 

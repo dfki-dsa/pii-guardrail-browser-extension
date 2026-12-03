@@ -106,6 +106,46 @@ function asFileInput(target: EventTarget | null): HTMLInputElement | null {
   return element;
 }
 
+/** Containers that are a place of their own on a page, apart from the chat. */
+const ISOLATED_REGIONS = 'aside, nav, dialog, [role="complementary"], [role="dialog"], [aria-modal="true"], form';
+const MAIN_REGIONS = 'main, [role="main"]';
+
+/** The connected element a drop or paste landed on, if it landed on one. */
+function targetElement(target: EventTarget | null): Element | null {
+  const node = target as Node | null;
+  if (!node || typeof node.nodeType !== 'number') return null;
+  const element = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
+  return element?.isConnected ? element : null;
+}
+
+/** The parent, stepping out of a shadow root to its host. */
+function composedParent(element: Element): Element | null {
+  if (element.parentElement) return element.parentElement;
+  const root = element.getRootNode?.();
+  return root && (root as ShadowRoot).host ? (root as ShadowRoot).host : null;
+}
+
+function composedContains(scope: Element, node: Element): boolean {
+  for (let current: Element | null = node; current; current = composedParent(current)) {
+    if (current === scope) return true;
+  }
+  return false;
+}
+
+function composedClosest(element: Element, selector: string): Element | null {
+  for (let current: Element | null = element; current; current = composedParent(current)) {
+    if (current.matches(selector)) return current;
+  }
+  return null;
+}
+
+function lowestCommonAncestor(a: Element, b: Element): Element | null {
+  for (let current: Element | null = a; current; current = composedParent(current)) {
+    if (composedContains(current, b)) return current;
+  }
+  return null;
+}
+
 /** Page text, without what this extension's own light-DOM surfaces say. */
 function pageText(): string {
   const body = document.body;
@@ -210,29 +250,98 @@ export class FileUploadInterceptor {
   }
 
   /**
-   * The input files that did not come from one would go back through: the
-   * adapter's hint, then the only connected file input whose `accept` admits
-   * them all. None, or more than one with nothing to tell them apart, is a
-   * failure and not a guess.
+   * The input files that did not come from one would go back through.
+   *
+   * Where the drop or paste landed decides. A page can have more than one
+   * place that takes files — the chat's message box, and beside it a project
+   * or knowledge pane, a sidebar, a dialog — and a file dropped on one of
+   * them must not come back out of another. So the search starts at the
+   * target and works outwards, and it stops at the edge of a region that is
+   * not the chat's: no input found there is a failure, and the user is
+   * offered the copy to attach by hand. The adapter's hint names the chat's
+   * own input and is only ever used for a target that is in the chat.
+   *
+   * None, or more than one with nothing to tell them apart, is a failure and
+   * not a guess.
    */
-  private candidateInput(files: readonly File[]): ReinjectOutcome {
+  private candidateInput(files: readonly File[], eventTarget: EventTarget | null = null): ReinjectOutcome {
     const admits = (input: HTMLInputElement): boolean =>
       files.every((file) => acceptAdmits(input.accept ?? '', file));
-
-    const hint = asFileInput(this.options.adapter.getFileInput?.() ?? null);
-    if (hint?.isConnected && !hint.disabled && admits(hint)) {
-      return { status: 'dispatched', input: hint };
-    }
+    const found = (input: HTMLInputElement): ReinjectOutcome => ({ status: 'dispatched', input });
+    const none: ReinjectOutcome = { status: 'failed', reason: 'no-input' };
+    const ambiguous: ReinjectOutcome = { status: 'failed', reason: 'ambiguous' };
 
     const candidates = Array.from(
       document.querySelectorAll<HTMLInputElement>('input[type="file"]'),
     ).filter((input) => !input.disabled && admits(input));
-    if (candidates.length === 1) return { status: 'dispatched', input: candidates[0] };
-    return { status: 'failed', reason: candidates.length === 0 ? 'no-input' : 'ambiguous' };
+    const hinted = asFileInput(this.options.adapter.getFileInput?.() ?? null);
+    const hint = hinted?.isConnected && !hinted.disabled && admits(hinted) ? hinted : null;
+    // An input inside a shadow root is not found by the query above.
+    if (hint && !candidates.includes(hint)) candidates.push(hint);
+
+    const targetEl = targetElement(eventTarget);
+    if (targetEl && targetEl !== document.body && targetEl !== document.documentElement) {
+      // A label names its input outright.
+      const labelled = asFileInput((composedClosest(targetEl, 'label') as HTMLLabelElement | null)?.control ?? null);
+      if (labelled && candidates.includes(labelled)) return found(labelled);
+
+      const composerNow = this.options.adapter.getInputElement?.() ?? null;
+      const composer = composerNow?.isConnected ? composerNow : null;
+
+      // A region of its own that the message box is not part of. Whatever is
+      // dropped here stays here: its input, or none.
+      const isolated = composedClosest(targetEl, ISOLATED_REGIONS);
+      if (isolated && !(composer && composedContains(isolated, composer))) {
+        for (let scope: Element | null = targetEl; scope; scope = composedParent(scope)) {
+          const inScope = candidates.filter((input) => composedContains(scope as Element, input));
+          if (inScope.length === 1) return found(inScope[0]);
+          if (inScope.length > 1) return ambiguous;
+          if (scope === isolated) break;
+        }
+        return none;
+      }
+
+      // Anywhere else: the nearest ancestor that holds an input at all.
+      for (let scope: Element | null = targetEl; scope; scope = composedParent(scope)) {
+        const inScope = candidates.filter((input) => composedContains(scope as Element, input));
+        if (inScope.length === 0) continue;
+
+        const inChat =
+          !!composer && (composedContains(composer, targetEl) || composedContains(targetEl, composer));
+
+        if (inScope.length === 1) {
+          const chosen = inScope[0];
+          if (composer && !inChat) {
+            // The only input in reach may be the chat's, with the target in a
+            // pane beside the chat that has none of its own. The chat is the
+            // smallest region holding both the message box and that input
+            // (widened to the page's main area); a target outside it is not
+            // the chat, and the chat's input is not its to use.
+            const shared = lowestCommonAncestor(composer, chosen);
+            const chatRegion = shared ? (composedClosest(shared, MAIN_REGIONS) ?? shared) : null;
+            if (chatRegion && !composedContains(chatRegion, targetEl)) return none;
+          }
+          return found(chosen);
+        }
+
+        // Several: the hint may settle it, but only for a target in the chat.
+        if (hint && inScope.includes(hint) && composer) {
+          const shared = lowestCommonAncestor(composer, hint);
+          if (inChat || (shared && composedContains(shared, targetEl))) return found(hint);
+        }
+        return ambiguous;
+      }
+      // No ancestor of the target holds an input; fall through to the page.
+    }
+
+    // No target to go by: a paste on the page as a whole.
+    if (hint) return found(hint);
+    if (candidates.length === 1) return found(candidates[0]);
+    return candidates.length === 0 ? none : ambiguous;
   }
 
-  private targetInputNow(files: readonly File[]): HTMLInputElement | null {
-    const candidate = this.candidateInput(files);
+  private targetInputNow(files: readonly File[], eventTarget: EventTarget | null): HTMLInputElement | null {
+    const candidate = this.candidateInput(files, eventTarget);
     return candidate.status === 'dispatched' ? candidate.input : null;
   }
 
@@ -262,14 +371,15 @@ export class FileUploadInterceptor {
     event.preventDefault();
     event.stopImmediatePropagation();
 
+    const eventTarget = composedTarget(event);
     this.options.onHeld({
       files,
       entry: 'drop',
       sourceInput: null,
-      eventTarget: composedTarget(event),
+      eventTarget,
       containsDirectory,
       ...this.destinationNow(),
-      targetInputAtHold: this.targetInputNow(files),
+      targetInputAtHold: this.targetInputNow(files, eventTarget),
     });
   };
 
@@ -297,14 +407,15 @@ export class FileUploadInterceptor {
     }
     event.stopImmediatePropagation();
 
+    const eventTarget = composedTarget(event);
     this.options.onHeld({
       files: paste.fileObjects,
       entry: 'paste',
       sourceInput: null,
-      eventTarget: composedTarget(event),
+      eventTarget,
       containsDirectory: false,
       ...this.destinationNow(),
-      targetInputAtHold: this.targetInputNow(paste.fileObjects),
+      targetInputAtHold: this.targetInputNow(paste.fileObjects, eventTarget),
     });
   };
 
@@ -343,7 +454,7 @@ export class FileUploadInterceptor {
       if (!target.disabled && admitted) return { status: 'dispatched', input: target };
     }
 
-    return this.candidateInput(files);
+    return this.candidateInput(files, held.eventTarget);
   }
 
   /**
