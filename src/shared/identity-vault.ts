@@ -516,6 +516,19 @@ function placeholderIssue(record: IdentityRecord): { type: EntityType; index: nu
  * `current` no longer has was deleted on purpose and stays deleted. Counters
  * end up at or above every placeholder in the result, so the next identity
  * anywhere gets a number nobody holds.
+ *
+ * Two writers that started from the same vault can issue the same token to
+ * different identities: both tabs give their first new address `[EMAIL_1]`.
+ * The vault must keep one identity per token, or every later restore of that
+ * token is a guess. So a record `mine` added whose placeholder or synthetic
+ * value `current` already holds is not added as it is:
+ *
+ * - if `current` holds that token for the same identity, the two are one
+ *   record and the paste's use is counted on it;
+ * - otherwise the paste's record is issued a fresh number. `current` keeps the
+ *   token, because it is stored and other tabs may already resolve it. The
+ *   pasting tab still resolves its own text through its session ledger, and
+ *   its next paste of that identity uses the new token.
  */
 export function mergeVaultChanges(
   base: IdentityVaultData,
@@ -526,11 +539,47 @@ export function mergeVaultChanges(
   const baseById = new Map(base.records.map((record) => [record.id, record]));
   const mergedById = new Map(merged.records.map((record) => [record.id, record]));
 
+  // Counters first, at or above every number either side has handed out, so
+  // a number issued below to settle a clash is one nobody holds.
+  for (const [type, count] of Object.entries(mine.counters)) {
+    const key = type as EntityType;
+    if (typeof count === 'number' && count > (merged.counters[key] ?? 0)) merged.counters[key] = count;
+  }
+  for (const record of [...merged.records, ...mine.records]) {
+    const issued = placeholderIssue(record);
+    if (issued && issued.index > (merged.counters[issued.type] ?? 0)) merged.counters[issued.type] = issued.index;
+  }
+
+  /** Every placeholder and synthetic value in `merged`, to its record. */
+  const holders = new Map<string, IdentityRecord>();
+  const claim = (record: IdentityRecord): void => {
+    holders.set(record.placeholder, record);
+    if (record.syntheticValue) holders.set(record.syntheticValue, record);
+  };
+  const holderOf = (record: IdentityRecord): IdentityRecord | undefined =>
+    holders.get(record.placeholder) ?? (record.syntheticValue ? holders.get(record.syntheticValue) : undefined);
+  merged.records.forEach(claim);
+
   for (const record of mine.records) {
     const before = baseById.get(record.id);
     const existing = mergedById.get(record.id);
     if (!before) {
-      if (!existing) merged.records.push({ ...record });
+      if (existing) continue;
+      const added = { ...record };
+      const holder = holderOf(added);
+      if (holder && holder.entityType === added.entityType && holder.normalizedKey === added.normalizedKey) {
+        holder.usageCount += added.usageCount;
+        if (added.lastSeenAt > holder.lastSeenAt) holder.lastSeenAt = added.lastSeenAt;
+        continue;
+      }
+      while (holderOf(added)) {
+        const fresh = provisionPlaceholderAndSynthetic(merged, added.entityType);
+        added.placeholder = fresh.placeholderText;
+        added.syntheticValue = fresh.syntheticValue;
+      }
+      merged.records.push(added);
+      mergedById.set(added.id, added);
+      claim(added);
       continue;
     }
     if (!existing) continue;
@@ -539,13 +588,5 @@ export function mergeVaultChanges(
     if (record.lastSeenAt > existing.lastSeenAt) existing.lastSeenAt = record.lastSeenAt;
   }
 
-  for (const [type, count] of Object.entries(mine.counters)) {
-    const key = type as EntityType;
-    if (typeof count === 'number' && count > (merged.counters[key] ?? 0)) merged.counters[key] = count;
-  }
-  for (const record of merged.records) {
-    const issued = placeholderIssue(record);
-    if (issued && issued.index > (merged.counters[issued.type] ?? 0)) merged.counters[issued.type] = issued.index;
-  }
   return merged;
 }

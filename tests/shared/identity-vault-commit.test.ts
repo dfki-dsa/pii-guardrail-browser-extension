@@ -440,9 +440,73 @@ describe('mergeVaultChanges', () => {
     const merged = mergeVaultChanges(base, mine, current);
 
     expect(merged.records).toHaveLength(4);
-    expect(merged.counters.EMAIL).toBe(3);
+    expect(merged.counters.EMAIL).toBe(4);
     // The next identity anywhere gets a number nobody holds.
     const { record } = upsertEntity(merged, span('next@example.com'), 9000);
-    expect(record.placeholder).toBe('[EMAIL_4]');
+    expect(record.placeholder).toBe('[EMAIL_5]');
+  });
+
+  test('two tabs that issued the same token to different identities end with one identity per token', () => {
+    const base = emptyVaultData();
+    const mine = vaultWith('mine@example.com');
+    const current = vaultWith('theirs@example.com');
+    expect(mine.records[0].placeholder).toBe(current.records[0].placeholder);
+
+    const merged = mergeVaultChanges(base, mine, current);
+
+    // The stored one keeps the token; the paste's identity gets a new number.
+    expect(pairs(merged)).toEqual([
+      ['[EMAIL_1]', 'theirs@example.com'],
+      ['[EMAIL_2]', 'mine@example.com'],
+    ]);
+    const synthetics = merged.records.map((record) => record.syntheticValue);
+    expect(new Set(synthetics).size).toBe(2);
+    expect(merged.counters.EMAIL).toBe(2);
+    const { record } = upsertEntity(merged, span('next@example.com'), 9000);
+    expect(record.placeholder).toBe('[EMAIL_3]');
+  });
+
+  test('a clash is settled for every record the paste added, not only the first', () => {
+    const base = emptyVaultData();
+    const mine = vaultWith('m1@example.com', 'm2@example.com');
+    const current = vaultWith('t1@example.com', 't2@example.com');
+
+    const merged = mergeVaultChanges(base, mine, current);
+
+    expect(pairs(merged)).toEqual([
+      ['[EMAIL_1]', 't1@example.com'],
+      ['[EMAIL_2]', 't2@example.com'],
+      ['[EMAIL_3]', 'm1@example.com'],
+      ['[EMAIL_4]', 'm2@example.com'],
+    ]);
+  });
+
+  test('a token both tabs issued to the same identity becomes one record', () => {
+    const base = emptyVaultData();
+    const mine = vaultWith('same@example.com');
+    mine.records[0].lastSeenAt = 7000;
+    const current = vaultWith('same@example.com');
+
+    const merged = mergeVaultChanges(base, mine, current);
+
+    expect(pairs(merged)).toEqual([['[EMAIL_1]', 'same@example.com']]);
+    expect(merged.records[0].id).toBe(current.records[0].id);
+    expect(merged.records[0].usageCount).toBe(2);
+    expect(merged.records[0].lastSeenAt).toBe(7000);
+  });
+
+  test('a synthetic value held by another identity is also a clash', () => {
+    const base = emptyVaultData();
+    const mine = vaultWith('mine@example.com');
+    const current = vaultWith('theirs@example.com');
+    // Same synthetic, different placeholder: still two identities on one token.
+    current.records[0].placeholder = '[EMAIL_9]';
+    current.counters.EMAIL = 9;
+
+    const merged = mergeVaultChanges(base, mine, current);
+
+    const tokens = merged.records.flatMap((record) => [record.placeholder, record.syntheticValue]);
+    expect(new Set(tokens).size).toBe(tokens.length);
+    expect(merged.records.find((record) => record.originalText === 'mine@example.com')?.placeholder).toBe('[EMAIL_10]');
   });
 });
