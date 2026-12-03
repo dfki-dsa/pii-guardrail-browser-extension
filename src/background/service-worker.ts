@@ -469,10 +469,20 @@ async function handleMessage(
           sendResponse(canceledResponse(message.payload.requestId));
           break;
         }
+        // `error` sits at the top level for the callers that have always read
+        // it there, and inside `payload` where the offscreen document puts
+        // its own, so the file flow has one place to look for a failed scan.
+        const error = err instanceof Error ? err.message : String(err);
         sendResponse({
           type: "PII_RESULT",
-          payload: { requestId: message.payload.requestId, spans: [], timings: { totalMs: 0 } },
-          error: err instanceof Error ? err.message : String(err),
+          payload: {
+            requestId: message.payload.requestId,
+            spans: [],
+            timings: { totalMs: 0 },
+            error,
+            nerParticipated: false,
+          },
+          error,
         });
       }
       break;

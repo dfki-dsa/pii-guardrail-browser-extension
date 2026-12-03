@@ -1088,10 +1088,10 @@ function expandSpanToTokenBoundaries(text: string, span: PiiSpan): PiiSpan {
 }
 
 /** A comma, bracket, line break or real word between two fragments ends the entity. */
-const JOINABLE_GAP_PATTERN = /^[ \t._@:/+-]*$/;
+export const JOINABLE_GAP_PATTERN = /^[ \t._@:/+-]*$/;
 const MAX_JOINABLE_GAP_CHARS = 3;
 
-function isJoinableGap(gap: string): boolean {
+export function isJoinableGap(gap: string): boolean {
   return gap.length <= MAX_JOINABLE_GAP_CHARS && JOINABLE_GAP_PATTERN.test(gap);
 }
 

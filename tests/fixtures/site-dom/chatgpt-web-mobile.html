@@ -17,6 +17,9 @@
         data-mobile-composer-prompt
         name="prompt"
         placeholder="Ask anything"></textarea>
+      <!-- upload control: synthetic, NOT captured from a live page. Stands in
+           until the ADR-0003 Phase 0 spike records the real one. -->
+      <input type="file" multiple hidden data-pg-fixture="file-input">
       <button type="submit">Send</button>
     </form>
   </main>

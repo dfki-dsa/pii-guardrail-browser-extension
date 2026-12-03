@@ -1,5 +1,5 @@
 import type { SiteAdapter } from './adapter-interface';
-import { insertTextCompat } from './adapter-interface';
+import { fileInputNear, insertTextCompat } from './adapter-interface';
 
 export class ClaudeAdapter implements SiteAdapter {
   readonly name = 'Claude';
@@ -35,6 +35,10 @@ export class ClaudeAdapter implements SiteAdapter {
 
   insertText(element: HTMLElement, text: string): void {
     insertTextCompat(element, text);
+  }
+
+  getFileInput(): HTMLInputElement | null {
+    return fileInputNear(this.getInputElement());
   }
 
   observeResponses(callback: (element: HTMLElement) => void): MutationObserver {

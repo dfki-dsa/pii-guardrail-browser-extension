@@ -13,6 +13,7 @@ import type {
   SettingsUpdatedMessage,
   SystemCompatibilityStatus,
   SystemCompatibilityStatusResponse,
+  UnsupportedFileBehavior,
 } from '../shared/message-types';
 import { GROUP_NAMES } from '../shared/category-groups';
 import { findConflictingPattern } from '../shared/list-conflicts';
@@ -78,6 +79,12 @@ export type OptionsModel = {
 
   setCancelDetectionBehavior: (value: CancelDetectionBehavior) => Promise<void>;
   setSkipCodeBlocks: (value: boolean) => Promise<void>;
+
+  setFileUploadGuardEnabled: (value: boolean) => Promise<void>;
+  setUnsupportedFileBehavior: (value: UnsupportedFileBehavior) => Promise<void>;
+  setUnsupportedImageBehavior: (value: UnsupportedFileBehavior) => Promise<void>;
+  /** Adopt and persist a vault the document sanitizer added records to. */
+  commitVault: (vault: IdentityVaultData) => Promise<void>;
 
   setDebug: (value: boolean) => Promise<void>;
   applyDebugSystemCheckScenario: (scenario: DebugSystemCheckScenario) => Promise<void>;
@@ -388,6 +395,14 @@ export function createOptionsModel(): OptionsModel {
 
     setCancelDetectionBehavior: (value) => saveAndBroadcast({ cancelDetectionBehavior: value }),
     setSkipCodeBlocks: (value) => saveAndBroadcast({ skipCodeBlocks: value }),
+
+    setFileUploadGuardEnabled: (value) => saveAndBroadcast({ fileUploadGuardEnabled: value }),
+    setUnsupportedFileBehavior: (value) => saveAndBroadcast({ unsupportedFileBehavior: value }),
+    setUnsupportedImageBehavior: (value) => saveAndBroadcast({ unsupportedImageBehavior: value }),
+    commitVault: async (vault) => {
+      currentVault = vault;
+      await persistVault();
+    },
 
     setDebug: (value) => saveAndBroadcast({ debug: value }),
     applyDebugSystemCheckScenario: async (scenario) => {

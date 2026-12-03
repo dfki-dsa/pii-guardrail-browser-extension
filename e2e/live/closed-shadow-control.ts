@@ -16,6 +16,13 @@ const ALLOWED_CONTROLS: Record<string, ReadonlySet<string>> = {
     'pg-auto-undo-btn',
     'pg-auto-close-btn',
   ]),
+  '#pg-file-review-host': new Set(['pg-file-confirm-btn', 'pg-file-original-btn', 'pg-file-cancel-btn']),
+  '#pg-file-guard-dialog-host': new Set([
+    'pg-file-dialog-cancel',
+    'pg-file-dialog-upload-unreviewed',
+    'pg-file-dialog-save-copy',
+  ]),
+  '#pg-file-guard-notice-host': new Set(['pg-file-notice-action-btn']),
 };
 
 interface CdpNode {

@@ -89,6 +89,10 @@ const SCANNING_INDICATOR_STYLES = `
   }
 `;
 
+function shortenFileName(name: string): string {
+  return name.length > 40 ? `${name.slice(0, 24)}…${name.slice(-12)}` : name;
+}
+
 export class ScanningIndicator {
   private host: HTMLDivElement;
   private shadow: ShadowRoot;
@@ -102,6 +106,7 @@ export class ScanningIndicator {
   private counterInterval: number | null = null;
   private startTimeMs: number | null = null;
   private cancelInvoked = false;
+  private progressLabel: string | null = null;
   private readonly theme: 'dark' | 'light';
   private readonly onCancel?: () => void;
   /** The message box being pasted into; the indicator lines up with it. */
@@ -155,6 +160,23 @@ export class ScanningIndicator {
     this.host.remove();
     this.mounted = false;
     document.removeEventListener('keydown', this.keydownHandler, true);
+  }
+
+  /**
+   * Show determinate progress for a file scanned in parts: "Scanning
+   * report.csv (part 3 of 12)". Once called, the label is owned by progress
+   * and the time-based "Still scanning" wording no longer replaces it; the
+   * elapsed counter and the long-running warning state still apply.
+   */
+  setProgress(completedWindows: number, totalWindows: number, fileName?: string): void {
+    const subject = fileName ? `Scanning ${shortenFileName(fileName)}` : 'Scanning for personal data';
+    if (totalWindows <= 1) {
+      this.progressLabel = subject;
+    } else {
+      const part = Math.min(totalWindows, Math.max(1, completedWindows + 1));
+      this.progressLabel = `${subject} (part ${part} of ${totalWindows})`;
+    }
+    this.setLabel(this.progressLabel);
   }
 
   private render(): void {
@@ -235,7 +257,8 @@ export class ScanningIndicator {
 
   private setLabel(text: string): void {
     if (this.labelEl) {
-      this.labelEl.textContent = text;
+      // Determinate progress says more than "Still scanning" does.
+      this.labelEl.textContent = this.progressLabel ?? text;
     }
   }
 

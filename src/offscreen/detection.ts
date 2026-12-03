@@ -124,6 +124,8 @@ export function getNerStatus(config?: DetectionOptions): NerStatus {
 interface ExternalNerResult {
   spans: PiiSpan[];
   nerMs?: number;
+  /** True only when a provider ran and answered; every regex-only fallback leaves it false. */
+  participated: boolean;
 }
 
 async function externalNerSpansFor(
@@ -142,7 +144,7 @@ async function externalNerSpansFor(
     nerEnabledInConfig: config?.ner_enabled,
   });
   if (mode === 'off') {
-    return { spans: [] };
+    return { spans: [], participated: false };
   }
 
   const startedAt = performance.now();
@@ -173,7 +175,7 @@ async function externalNerSpansFor(
         modelLabel: candidateDefinition.label,
         message: 'No NER provider is available for the selected mode.',
       });
-      return { spans: [] };
+      return { spans: [], participated: false };
     }
 
     lastProvider = provider;
@@ -218,7 +220,7 @@ async function externalNerSpansFor(
             : `${provider.modelLabel ?? candidateDefinition.label} is ready.`,
         timings,
       });
-      return { spans, nerMs };
+      return { spans, nerMs, participated: true };
     } catch (err) {
       if (signal?.aborted || err instanceof DOMException && err.name === 'AbortError') {
         throw err;
@@ -244,12 +246,18 @@ async function externalNerSpansFor(
     modelLabel: reportedProvider?.modelLabel ?? definition.label,
     message,
   });
-  return { spans: [], nerMs };
+  return { spans: [], nerMs, participated: false };
 }
 
 export interface DetectionResult {
   spans: PiiSpan[];
   nerMs?: number;
+  /**
+   * True only when an external NER provider ran for this text and returned.
+   * False when Local AI is off, no provider was available, or the provider
+   * failed and the result is pattern recognizers only.
+   */
+  nerParticipated: boolean;
 }
 
 export async function detectWithExternalNer(
@@ -258,7 +266,11 @@ export async function detectWithExternalNer(
   signal?: AbortSignal
 ): Promise<DetectionResult> {
   throwIfAborted(signal);
-  const { spans: externalNerSpans, nerMs } = await externalNerSpansFor(text, config, signal);
+  const {
+    spans: externalNerSpans,
+    nerMs,
+    participated: nerParticipated,
+  } = await externalNerSpansFor(text, config, signal);
   throwIfAborted(signal);
   const detectConfig = externalNerSpans.length > 0 ? config : regexOnlyConfig(config);
   debugLog('[PG:offscreen] handing off to WASM', {
@@ -275,7 +287,7 @@ export async function detectWithExternalNer(
       return acc;
     }, {}),
   });
-  return { spans, nerMs };
+  return { spans, nerMs, nerParticipated };
 }
 
 function reattachNerRawLabels(spans: PiiSpan[], externalNerSpans: PiiSpan[]): void {

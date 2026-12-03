@@ -37,6 +37,34 @@ export interface SiteAdapter {
    * Calls the callback with each new response element.
    */
   observeResponses(callback: (element: HTMLElement) => void): MutationObserver;
+
+  /**
+   * A hint for which file input serves the composer, used only to choose
+   * between candidates when a dropped or pasted file is handed back to the
+   * page. A hint that has rotted costs the re-injection — the user is offered
+   * the sanitized copy as a download — and never the hold.
+   */
+  getFileInput?(): HTMLInputElement | null;
+}
+
+/**
+ * The file input closest to the composer: the only `input[type="file"]` under
+ * the nearest ancestor that has any. Two at the same level is an ambiguity
+ * this cannot settle, so it answers null rather than guessing.
+ *
+ * No site selector is involved. What each site's upload control really looks
+ * like is a Phase 0 question (ADR-0003); until it is answered this is the most
+ * that can be said without inventing markup.
+ */
+export function fileInputNear(composer: HTMLElement | null): HTMLInputElement | null {
+  let scope: HTMLElement | null = composer?.parentElement ?? null;
+  while (scope) {
+    const inputs = scope.querySelectorAll<HTMLInputElement>('input[type="file"]');
+    if (inputs.length === 1) return inputs[0];
+    if (inputs.length > 1) return null;
+    scope = scope.parentElement;
+  }
+  return null;
 }
 
 const TEXT_INPUT_TYPES = new Set(['text', 'search', 'url', 'email', 'tel', '']);

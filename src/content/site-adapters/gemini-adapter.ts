@@ -1,5 +1,5 @@
 import type { SiteAdapter } from './adapter-interface';
-import { insertTextCompat } from './adapter-interface';
+import { fileInputNear, insertTextCompat } from './adapter-interface';
 
 export class GeminiAdapter implements SiteAdapter {
   readonly name = 'Gemini';
@@ -32,6 +32,10 @@ export class GeminiAdapter implements SiteAdapter {
 
   insertText(element: HTMLElement, text: string): void {
     insertTextCompat(element, text);
+  }
+
+  getFileInput(): HTMLInputElement | null {
+    return fileInputNear(this.getInputElement());
   }
 
   observeResponses(callback: (element: HTMLElement) => void): MutationObserver {

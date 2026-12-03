@@ -1,0 +1,639 @@
+/** @jest-environment jsdom */
+
+import {
+  FileUploadInterceptor,
+  acceptAdmits,
+  type HeldUpload,
+} from '../../src/content/file-upload-interceptor';
+import { isReinjecting } from '../../src/content/paste-coordinator';
+
+// jsdom has no usable DataTransfer and a file input's `files` cannot be
+// assigned, so these tests give inputs a settable `files` and prove the
+// interceptor's logic, not browser behaviour. The Playwright harness covers
+// the real thing.
+function fileInput(attributes: Record<string, string> = {}): HTMLInputElement {
+  const input = document.createElement('input');
+  input.type = 'file';
+  for (const [name, value] of Object.entries(attributes)) input.setAttribute(name, value);
+  let files: File[] = [];
+  Object.defineProperty(input, 'files', {
+    configurable: true,
+    get: () => files,
+    set: (next: File[]) => {
+      files = next;
+    },
+  });
+  Object.defineProperty(input, 'value', {
+    configurable: true,
+    get: () => (files.length > 0 ? `C:\\fakepath\\${files[0].name}` : ''),
+    set: (next: string) => {
+      if (next === '') files = [];
+    },
+  });
+  return input;
+}
+
+function select(input: HTMLInputElement, files: File[], types: string[] = ['input', 'change']): Event[] {
+  (input as unknown as { files: File[] }).files = files;
+  return types.map((type) => {
+    const event = new Event(type, { bubbles: true, composed: type === 'input' });
+    input.dispatchEvent(event);
+    return event;
+  });
+}
+
+const csv = new File(['name\nJane Doe\n'], 'contacts.csv', { type: 'text/csv' });
+const json = new File(['{}'], 'data.json', { type: 'application/json' });
+const png = new File(['x'], 'shot.png', { type: 'image/png' });
+
+describe('FileUploadInterceptor', () => {
+  let active: boolean;
+  let held: HeldUpload[];
+  let hint: HTMLInputElement | null;
+  let composer: HTMLElement | null;
+  let interceptor: FileUploadInterceptor;
+  let pageListener: jest.Mock;
+
+  /** Where jsdom says the page is, in the form a held upload records it. */
+  const here = (): string => window.location.origin + window.location.pathname + window.location.search;
+
+  beforeEach(() => {
+    document.body.replaceChildren();
+    window.history.replaceState(null, '', '/');
+    active = true;
+    held = [];
+    hint = null;
+    composer = null;
+    pageListener = jest.fn();
+    interceptor = new FileUploadInterceptor({
+      adapter: { getFileInput: () => hint, getInputElement: () => composer },
+      isActive: () => active,
+      onHeld: (upload) => held.push(upload),
+      assignFiles: (input, files) => {
+        (input as unknown as { files: File[] }).files = [...files];
+        return true;
+      },
+    });
+    interceptor.start();
+    // A page listening the way a framework does: delegated, at the document.
+    document.addEventListener('input', pageListener);
+    document.addEventListener('change', pageListener);
+    document.addEventListener('drop', pageListener);
+    document.addEventListener('paste', pageListener);
+  });
+
+  afterEach(() => {
+    interceptor.stop();
+    document.removeEventListener('input', pageListener);
+    document.removeEventListener('change', pageListener);
+    document.removeEventListener('drop', pageListener);
+    document.removeEventListener('paste', pageListener);
+  });
+
+  describe('file input', () => {
+    test('holds the files, empties the input synchronously, and the page hears nothing', () => {
+      const input = fileInput();
+      document.body.append(input);
+
+      select(input, [csv, json]);
+
+      expect(held).toHaveLength(1);
+      expect(held[0]).toEqual({
+        files: [csv, json],
+        entry: 'input',
+        sourceInput: input,
+        eventTarget: input,
+        containsDirectory: false,
+        originUrl: here(),
+        originComposer: null,
+        targetInputAtHold: input,
+      });
+      expect(input.files).toHaveLength(0);
+      expect(input.value).toBe('');
+      expect(pageListener).not.toHaveBeenCalled();
+    });
+
+    test('one selection is held once although it fires both input and change', () => {
+      const input = fileInput();
+      document.body.append(input);
+
+      select(input, [csv]);
+
+      expect(held).toHaveLength(1);
+    });
+
+    test('holds a selection announced by change alone', () => {
+      const input = fileInput();
+      document.body.append(input);
+
+      select(input, [csv], ['change']);
+
+      expect(held).toHaveLength(1);
+      expect(pageListener).not.toHaveBeenCalled();
+    });
+
+    test('an input inside an open shadow root is found through the composed path', () => {
+      const host = document.createElement('div');
+      document.body.append(host);
+      const input = fileInput();
+      host.attachShadow({ mode: 'open' }).append(input);
+
+      // `change` does not cross the shadow boundary; `input` does.
+      select(input, [csv], ['input']);
+
+      expect(held).toHaveLength(1);
+      expect(held[0].sourceInput).toBe(input);
+      expect(input.files).toHaveLength(0);
+    });
+
+    test('ignores other inputs and empty selections', () => {
+      const text = document.createElement('input');
+      text.type = 'text';
+      const empty = fileInput();
+      document.body.append(text, empty);
+
+      text.dispatchEvent(new Event('input', { bubbles: true }));
+      select(empty, []);
+
+      expect(held).toEqual([]);
+      expect(pageListener).toHaveBeenCalledTimes(3);
+    });
+
+    test('passes through untouched while inactive: before settings load, or when disabled', () => {
+      active = false;
+      const input = fileInput();
+      document.body.append(input);
+
+      select(input, [csv]);
+
+      expect(held).toEqual([]);
+      expect(input.files).toEqual([csv]);
+      expect(pageListener).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('drop', () => {
+    function drop(target: Element, files: File[], options: { types?: string[]; directory?: boolean } = {}): Event {
+      const event = new Event('drop', { bubbles: true, cancelable: true, composed: true });
+      Object.defineProperty(event, 'dataTransfer', {
+        value: {
+          types: options.types ?? ['Files'],
+          files,
+          items: [
+            ...files.map(() => ({ kind: 'file', webkitGetAsEntry: () => ({ isDirectory: false }) })),
+            ...(options.directory ? [{ kind: 'file', webkitGetAsEntry: () => ({ isDirectory: true }) }] : []),
+          ],
+        },
+      });
+      target.dispatchEvent(event);
+      return event;
+    }
+
+    test('holds dropped files and keeps the drop from the page', () => {
+      const zone = document.createElement('div');
+      document.body.append(zone);
+
+      const event = drop(zone, [csv]);
+
+      expect(event.defaultPrevented).toBe(true);
+      expect(pageListener).not.toHaveBeenCalled();
+      expect(held).toEqual([
+        {
+          files: [csv],
+          entry: 'drop',
+          sourceInput: null,
+          eventTarget: zone,
+          containsDirectory: false,
+          originUrl: here(),
+          originComposer: null,
+          targetInputAtHold: null,
+        },
+      ]);
+    });
+
+    test('records the chat, the message box and the one file input it would go back through', () => {
+      const zone = document.createElement('div');
+      const box = document.createElement('textarea');
+      const only = fileInput();
+      document.body.append(zone, box, only);
+      composer = box;
+      window.history.pushState(null, '', '/c/first?model=x#top');
+
+      drop(zone, [csv]);
+
+      expect(held[0].originUrl).toBe('http://localhost/c/first?model=x');
+      expect(held[0].originComposer).toBe(box);
+      expect(held[0].targetInputAtHold).toBe(only);
+    });
+
+    test('records no target input when several could take the files', () => {
+      const zone = document.createElement('div');
+      document.body.append(zone, fileInput(), fileInput());
+
+      drop(zone, [csv]);
+
+      expect(held[0].targetInputAtHold).toBeNull();
+    });
+
+    test('reports a dropped folder', () => {
+      const zone = document.createElement('div');
+      document.body.append(zone);
+
+      drop(zone, [], { directory: true });
+
+      expect(held).toHaveLength(1);
+      expect(held[0].containsDirectory).toBe(true);
+      expect(held[0].files).toEqual([]);
+    });
+
+    test('a drag that carries text and no files is left alone', () => {
+      const zone = document.createElement('div');
+      document.body.append(zone);
+
+      const event = drop(zone, [], { types: ['text/plain'] });
+
+      expect(event.defaultPrevented).toBe(false);
+      expect(held).toEqual([]);
+      expect(pageListener).toHaveBeenCalledTimes(1);
+    });
+
+    test('passes through while inactive', () => {
+      active = false;
+      const zone = document.createElement('div');
+      document.body.append(zone);
+
+      const event = drop(zone, [csv]);
+
+      expect(event.defaultPrevented).toBe(false);
+      expect(held).toEqual([]);
+    });
+  });
+
+  describe('paste', () => {
+    function paste(target: Element, files: File[], text: string): Event {
+      const event = new Event('paste', { bubbles: true, cancelable: true, composed: true });
+      Object.defineProperty(event, 'clipboardData', { value: { files, getData: () => text } });
+      target.dispatchEvent(event);
+      return event;
+    }
+
+    let execCommand: jest.Mock;
+
+    beforeEach(() => {
+      execCommand = jest.fn(() => true);
+      (document as unknown as { execCommand: unknown }).execCommand = execCommand;
+    });
+
+    test('a file-only paste is held', () => {
+      const event = paste(document.body, [csv], 'contacts.csv');
+
+      expect(event.defaultPrevented).toBe(true);
+      expect(held).toHaveLength(1);
+      expect(held[0].entry).toBe('paste');
+      expect(held[0].files).toEqual([csv]);
+      expect(execCommand).not.toHaveBeenCalled();
+      expect(pageListener).not.toHaveBeenCalled();
+    });
+
+    test('a text-only paste is not this guard’s', () => {
+      const event = paste(document.body, [], 'just some text');
+
+      expect(event.defaultPrevented).toBe(false);
+      expect(held).toEqual([]);
+    });
+
+    test('images beside real text are left to the text path', () => {
+      const event = paste(document.body, [png], 'Name\tCity');
+
+      expect(event.defaultPrevented).toBe(false);
+      expect(held).toEqual([]);
+    });
+
+    test('an image with no text of its own is held for the unsupported-image flow', () => {
+      paste(document.body, [png], '');
+
+      expect(held).toHaveLength(1);
+      expect(held[0].files).toEqual([png]);
+    });
+
+    test('files plus text the text path did not take: files held, text put back as it was', () => {
+      const event = paste(document.body, [csv], 'short');
+
+      expect(event.defaultPrevented).toBe(true);
+      expect(held).toHaveLength(1);
+      expect(execCommand).toHaveBeenCalledWith('insertText', false, 'short');
+    });
+
+    test('files plus text the text path already took: files held, text not inserted twice', () => {
+      const taken = (event: Event): void => event.preventDefault();
+      // Registered before the interceptor's listener would be, as the paste interceptor is.
+      interceptor.stop();
+      window.addEventListener('paste', taken, true);
+      interceptor.start();
+
+      paste(document.body, [csv], 'A long note that the text review is handling.');
+
+      expect(held).toHaveLength(1);
+      expect(execCommand).not.toHaveBeenCalled();
+      window.removeEventListener('paste', taken, true);
+    });
+  });
+
+  describe('re-injection', () => {
+    const heldFrom = (
+      sourceInput: HTMLInputElement | null,
+      entry: HeldUpload['entry'] = 'input',
+      binding: Partial<Pick<HeldUpload, 'originUrl' | 'originComposer' | 'targetInputAtHold'>> = {},
+    ): HeldUpload => ({
+      files: [csv],
+      entry,
+      sourceInput,
+      eventTarget: sourceInput,
+      containsDirectory: false,
+      originUrl: here(),
+      originComposer: null,
+      targetInputAtHold: entry === 'input' ? sourceInput : null,
+      ...binding,
+    });
+    const sanitized = new File(['name\n[PERSON_1]\n'], 'contacts.csv', { type: 'text/csv' });
+
+    test('goes back through the input the files came from, as input then change', () => {
+      const input = fileInput();
+      document.body.append(input);
+
+      const result = interceptor.reinject(heldFrom(input), [sanitized]);
+
+      expect(result).toEqual({ status: 'dispatched', input });
+      expect(input.files).toEqual([sanitized]);
+      expect(pageListener.mock.calls.map(([event]) => (event as Event).type)).toEqual(['input', 'change']);
+    });
+
+    test('does not hold its own re-injection, and the flag is down afterwards', () => {
+      const input = fileInput();
+      document.body.append(input);
+      let duringDispatch = false;
+      pageListener.mockImplementation(() => {
+        duringDispatch = isReinjecting();
+      });
+
+      interceptor.reinject(heldFrom(input), [sanitized]);
+
+      expect(held).toEqual([]);
+      expect(input.files).toEqual([sanitized]);
+      expect(duringDispatch).toBe(true);
+      expect(isReinjecting()).toBe(false);
+    });
+
+    test('attempts exactly one route', () => {
+      const first = fileInput();
+      const second = fileInput();
+      document.body.append(first, second);
+
+      interceptor.reinject(heldFrom(first), [sanitized]);
+
+      expect(first.files).toEqual([sanitized]);
+      expect(second.files).toEqual([]);
+      expect(pageListener).toHaveBeenCalledTimes(2);
+    });
+
+    test('uses the adapter hint for a drop when the source is gone', () => {
+      const other = fileInput();
+      const hinted = fileInput();
+      document.body.append(other, hinted);
+      hint = hinted;
+
+      const result = interceptor.reinject(heldFrom(null, 'drop'), [sanitized]);
+
+      expect(result).toEqual({ status: 'dispatched', input: hinted });
+      expect(other.files).toEqual([]);
+    });
+
+    describe('a destination that changed while the files were held', () => {
+      const changed = { status: 'failed', reason: 'destination-changed' };
+
+      test('a picker selection never falls back to another input when its own is gone', () => {
+        const gone = fileInput();
+        const only = fileInput();
+        document.body.append(only);
+
+        const result = interceptor.reinject(heldFrom(gone), [sanitized]);
+
+        expect(result).toEqual(changed);
+        expect(gone.files).toEqual([]);
+        expect(only.files).toEqual([]);
+        expect(pageListener).not.toHaveBeenCalled();
+      });
+
+      test('a picker selection is not handed to an input that has been disabled', () => {
+        const input = fileInput();
+        document.body.append(input);
+        const upload = heldFrom(input);
+        input.disabled = true;
+
+        expect(interceptor.reinject(upload, [sanitized])).toEqual(changed);
+        expect(input.files).toEqual([]);
+      });
+
+      test('a new chat reached by history.pushState gets nothing, even with the same input on the page', () => {
+        const input = fileInput();
+        document.body.append(input);
+        window.history.pushState(null, '', '/c/first');
+        const upload = heldFrom(input);
+
+        window.history.pushState(null, '', '/c/second');
+
+        expect(interceptor.reinject(upload, [sanitized])).toEqual(changed);
+        expect(input.files).toEqual([]);
+        expect(pageListener).not.toHaveBeenCalled();
+      });
+
+      test('a query string that changed counts; a fragment does not', () => {
+        const input = fileInput();
+        document.body.append(input);
+        window.history.pushState(null, '', '/c/first?model=x');
+        const upload = heldFrom(input);
+
+        window.history.pushState(null, '', '/c/first?model=x#latest');
+        expect(interceptor.resolveInput(upload, [sanitized])).toEqual({ status: 'dispatched', input });
+
+        window.history.pushState(null, '', '/c/first?model=y');
+        expect(interceptor.resolveInput(upload, [sanitized])).toEqual(changed);
+      });
+
+      test('a message box that left the page', () => {
+        const box = document.createElement('textarea');
+        const input = fileInput();
+        document.body.append(box, input);
+        composer = box;
+        const upload = heldFrom(input, 'input', { originComposer: box });
+
+        box.remove();
+        composer = null;
+
+        expect(interceptor.reinject(upload, [sanitized])).toEqual(changed);
+        expect(input.files).toEqual([]);
+      });
+
+      test('a message box that was replaced by another', () => {
+        const box = document.createElement('textarea');
+        const other = document.createElement('textarea');
+        const input = fileInput();
+        document.body.append(box, other, input);
+        const upload = heldFrom(null, 'drop', { originComposer: box, targetInputAtHold: input });
+
+        composer = other;
+
+        expect(interceptor.reinject(upload, [sanitized])).toEqual(changed);
+        expect(input.files).toEqual([]);
+      });
+
+      test('a drop whose file input at hold time is gone does not go to the new chat’s input', () => {
+        const atHold = fileInput();
+        const newChat = fileInput();
+        document.body.append(newChat);
+        hint = newChat;
+
+        const result = interceptor.reinject(heldFrom(null, 'drop', { targetInputAtHold: atHold }), [sanitized]);
+
+        expect(result).toEqual(changed);
+        expect(newChat.files).toEqual([]);
+        expect(pageListener).not.toHaveBeenCalled();
+      });
+
+      test('a drop goes back through the input recorded at hold time, whatever has appeared since', () => {
+        const atHold = fileInput();
+        const later = fileInput();
+        document.body.append(atHold, later);
+
+        const result = interceptor.reinject(heldFrom(null, 'drop', { targetInputAtHold: atHold }), [sanitized]);
+
+        expect(result).toEqual({ status: 'dispatched', input: atHold });
+        expect(later.files).toEqual([]);
+      });
+
+      test('an unchanged destination still attaches', () => {
+        const box = document.createElement('textarea');
+        const input = fileInput();
+        document.body.append(box, input);
+        composer = box;
+        window.history.pushState(null, '', '/c/first');
+
+        const result = interceptor.reinject(heldFrom(input, 'input', { originComposer: box }), [sanitized]);
+
+        expect(result).toEqual({ status: 'dispatched', input });
+        expect(input.files).toEqual([sanitized]);
+      });
+    });
+
+    test('falls back to the only input whose accept admits the file', () => {
+      const images = fileInput({ accept: 'image/*' });
+      const documents = fileInput({ accept: '.csv,.json' });
+      document.body.append(images, documents);
+
+      const result = interceptor.reinject(heldFrom(null, 'drop'), [sanitized]);
+
+      expect(result).toEqual({ status: 'dispatched', input: documents });
+    });
+
+    test('several candidates and no hint is a failure, not a guess', () => {
+      const first = fileInput();
+      const second = fileInput();
+      document.body.append(first, second);
+
+      const result = interceptor.reinject(heldFrom(null, 'drop'), [sanitized]);
+
+      expect(result).toEqual({ status: 'failed', reason: 'ambiguous' });
+      expect(first.files).toEqual([]);
+      expect(second.files).toEqual([]);
+      expect(pageListener).not.toHaveBeenCalled();
+    });
+
+    test('no input at all is a failure', () => {
+      expect(interceptor.reinject(heldFrom(null, 'paste'), [sanitized])).toEqual({
+        status: 'failed',
+        reason: 'no-input',
+      });
+    });
+
+    test('an input that will not take the files is a failure, and nothing is dispatched', () => {
+      const input = fileInput();
+      document.body.append(input);
+      const refusing = new FileUploadInterceptor({
+        adapter: {},
+        isActive: () => true,
+        onHeld: () => undefined,
+        assignFiles: () => false,
+      });
+
+      expect(refusing.reinject(heldFrom(input), [sanitized])).toEqual({
+        status: 'failed',
+        reason: 'assign-failed',
+      });
+      expect(pageListener).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('confirmation', () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    test('is confirmed when the file name appears on the page', async () => {
+      const confirmation = interceptor.confirmAttached(['contacts.csv'], 2500, 250);
+      jest.advanceTimersByTime(500);
+      document.body.append(Object.assign(document.createElement('span'), { textContent: 'contacts.csv · 1 KB' }));
+      jest.advanceTimersByTime(250);
+
+      await expect(confirmation).resolves.toBe(true);
+    });
+
+    test('is not confirmed when the name never appears, and nothing is retried', async () => {
+      const input = fileInput();
+      document.body.append(input);
+      const confirmation = interceptor.confirmAttached(['contacts.csv'], 2500, 250);
+      jest.advanceTimersByTime(3000);
+
+      await expect(confirmation).resolves.toBe(false);
+      expect(pageListener).not.toHaveBeenCalled();
+    });
+
+    test('this extension’s own surfaces do not count as evidence', async () => {
+      document.body.append(
+        Object.assign(document.createElement('div'), { id: 'pg-indicator', textContent: 'Scanning contacts.csv' }),
+      );
+      const confirmation = interceptor.confirmAttached(['contacts.csv'], 500, 250);
+      jest.advanceTimersByTime(1000);
+
+      await expect(confirmation).resolves.toBe(false);
+    });
+  });
+
+  test('dispatches a best-effort dragleave that the guard itself ignores', () => {
+    const zone = document.createElement('div');
+    document.body.append(zone);
+    const leave = jest.fn();
+    zone.addEventListener('dragleave', leave);
+
+    interceptor.dispatchDragLeave(zone);
+    interceptor.dispatchDragLeave(null);
+
+    expect(leave).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('acceptAdmits', () => {
+  const file = { name: 'Contacts.CSV', type: 'text/csv' };
+
+  test('an empty accept admits anything', () => {
+    expect(acceptAdmits('', file)).toBe(true);
+    expect(acceptAdmits(' , ', file)).toBe(true);
+  });
+
+  test('matches extensions, exact types and type wildcards', () => {
+    expect(acceptAdmits('.csv', file)).toBe(true);
+    expect(acceptAdmits('.pdf, .CSV', file)).toBe(true);
+    expect(acceptAdmits('text/csv', file)).toBe(true);
+    expect(acceptAdmits('text/*', file)).toBe(true);
+    expect(acceptAdmits('image/*,.pdf', file)).toBe(false);
+    expect(acceptAdmits('image/*', { name: 'shot', type: 'image/png' })).toBe(true);
+  });
+});
