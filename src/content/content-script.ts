@@ -21,6 +21,7 @@ import { sendRuntimeMessageBestEffort } from './runtime-messaging';
 import { shouldShowCriticalLocalAiModal } from './critical-local-ai-modal-status';
 import { ResponseObserver, collectResponseText } from './response-observer';
 import { ConversationFiler } from './conversation-filing';
+import { TabLedger } from './tab-ledger';
 import { findLooseTokenAnchors } from './banner-anchor';
 import {
   observedTokens,
@@ -63,7 +64,6 @@ import {
   saveSessionConversationPairs,
   moveConversationTokens,
   conversationRecordExists,
-  ownedEntries,
   logFeedback,
   type ConversationRecord,
 } from '../shared/storage';
@@ -130,14 +130,16 @@ let conversationUrl = normalizeConversationUrl(window.location.href);
 
 /**
  * The tab ledger: replacement tokens this page session emitted into a
- * composer.
+ * composer, with what each stood for at the time.
  *
  * The in-memory map can hold entries restored from storage, and on the "new
  * chat" screen that key is shared with every other tab composing its own
- * first message. Only what this session used is ever filed or persisted —
- * see `ownedEntries`.
+ * first message. Only what this session used is ever filed or persisted.
+ * The map can also drop a token this session emitted, when the vault moves
+ * its identity to another one; the ledger keeps what it meant — see
+ * `TabLedger`.
  */
-const sessionPlaceholders = new Set<string>();
+const sessionPlaceholders = new TabLedger();
 
 /** What storage knows about the conversation on screen. */
 let conversationRecord: ConversationRecord = { tokens: [], originals: {} };
@@ -491,7 +493,7 @@ async function loadConversationScope(): Promise<void> {
     // from. With it on, the vault owns both.
     entityMap = new EntityMap({
       ...loaded.originals,
-      ...ownedEntries(entityMap.toStored(), sessionPlaceholders),
+      ...sessionPlaceholders.entries(entityMap.toStored()),
     });
   }
   rebuildScope();
@@ -499,7 +501,7 @@ async function loadConversationScope(): Promise<void> {
 
 /** This page session's ledger as `token -> original` pairs. */
 function ledgerEntries(): Record<string, string> {
-  return ownedEntries(entityMap.toStored(), sessionPlaceholders);
+  return sessionPlaceholders.entries(entityMap.toStored());
 }
 
 /**
@@ -528,7 +530,7 @@ function rebuildScope(): void {
  * and a move is worth being sure about.
  */
 const filer = new ConversationFiler({
-  ledger: () => sessionPlaceholders,
+  ledger: () => sessionPlaceholders.tokens(),
   observe: (tokens) =>
     visibleTokens(tokens, readTranscriptText(document.body, adapter.getInputElement())),
   currentUrl: () => conversationUrl,
@@ -968,7 +970,7 @@ function recordReplacement(anonymizedText: string): void {
   // "new chat" key those can belong to another tab's draft — and those are
   // not ours to persist or file.
   for (const replacement of emittedTokens(anonymizedText)) {
-    sessionPlaceholders.add(replacement);
+    sessionPlaceholders.note(replacement, entityMap.getOriginal(replacement));
   }
 
   // The ledger just grew, so what may be resolved on this page grew
@@ -1359,7 +1361,7 @@ const fileGuardFlow: FileGuardFlow = new FileGuardFlow({
   recordTokens: (tokens) => {
     // The same bookkeeping as after a paste: what this session put on the
     // page joins the tab ledger, the scope grows, and the tokens are filed.
-    for (const token of tokens) sessionPlaceholders.add(token);
+    for (const token of tokens) sessionPlaceholders.note(token, entityMap.getOriginal(token));
     rebuildScope();
     void recordEmittedTokens();
   },
