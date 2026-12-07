@@ -359,7 +359,7 @@ mod tests {
 
     #[test]
     fn test_unicode_word_boundary_no_mid_word_matches() {
-        for text in ["Büro15.01.1990", "Straße192.168.1.1"] {
+        for text in ["Bürö15.01.1990", "Straß192.168.1.1"] {
             assert_no_mid_word_spans(text);
         }
     }
