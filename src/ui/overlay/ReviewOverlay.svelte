@@ -33,7 +33,9 @@
     model.toggle(index, !current.enabled);
   }
 
-  function readSelectionFromOriginal(): string | null {
+  // The selected text and its UTF-16 offsets within model.originalText, so
+  // the exact occurrence the user highlighted is marked.
+  function readSelectionFromOriginal(): { text: string; start: number; end: number } | null {
     const sel =
       (shadowRoot as unknown as { getSelection?: () => Selection | null }).getSelection?.() ??
       window.getSelection();
@@ -42,26 +44,29 @@
     const container = (range.commonAncestorContainer as Element | Text).nodeType === 1
       ? (range.commonAncestorContainer as Element)
       : range.commonAncestorContainer.parentElement;
-    if (!container || !container.closest('.pg-original-text')) return null;
-    const text = sel.toString().trim();
-    return text || null;
+    const root = container?.closest('.pg-original-text');
+    if (!root) return null;
+    const rawText = range.toString();
+    const trimmed = rawText.trim();
+    if (!trimmed) return null;
+    const preRange = document.createRange();
+    preRange.setStart(root, 0);
+    preRange.setEnd(range.startContainer, range.startOffset);
+    const leadingWs = rawText.length - rawText.trimStart().length;
+    const start = preRange.toString().length + leadingWs;
+    return { text: trimmed, start, end: start + trimmed.length };
   }
 
   $effect(() => {
     function onSelectionChange() {
-      const text = readSelectionFromOriginal();
-      if (text) {
-        model.setSelectedSnippet(text);
-      } else {
-        model.setSelectedSnippet(null);
-      }
+      model.setSelectedSnippet(readSelectionFromOriginal());
     }
     document.addEventListener('selectionchange', onSelectionChange);
     return () => document.removeEventListener('selectionchange', onSelectionChange);
   });
 
   function onMarkAdd(text: string, type: EntityType) {
-    model.addManual(text, type);
+    model.addManual(text, type, model.selectedRange ?? undefined);
   }
 </script>
 

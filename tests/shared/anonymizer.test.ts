@@ -1,5 +1,6 @@
-import { anonymize } from '../../src/shared/anonymizer';
+import { anonymize, anonymizeWithVault } from '../../src/shared/anonymizer';
 import { EntityMap } from '../../src/shared/entity-map';
+import { emptyVaultData } from '../../src/shared/identity-vault';
 import type { EntityType, PiiSpan } from '../../src/shared/message-types';
 
 interface AnonymizationFixture {
@@ -174,6 +175,36 @@ describe('anonymize basic behavior', () => {
   test('handles empty text', () => {
     const result = anonymize('', []);
     expect(result.text).toBe('');
+  });
+});
+
+describe('anonymize overlapping spans', () => {
+  const text = 'Meet Dr. John Smith';
+  const detected = makeSpan(9, 13, 'PERSON', 'John');
+  const manual: PiiSpan = { ...makeSpan(5, 19, 'PERSON', 'Dr. John Smith', 1), source: 'manual' };
+
+  test('keeps the enclosing manual span and drops the overlapped one', () => {
+    for (const spans of [[detected, manual], [manual, detected]]) {
+      const result = anonymize(text, spans);
+      expect(result.text).toBe('Meet [PERSON_1]');
+      expect(result.text).not.toContain('Smith');
+    }
+  });
+
+  test('does the same through the vault', () => {
+    for (const spans of [[detected, manual], [manual, detected]]) {
+      const result = anonymizeWithVault(text, spans, emptyVaultData(), 'placeholder');
+      expect(result.text).toBe('Meet [PERSON_1]');
+      expect(result.text).not.toContain('Smith');
+      expect(result.recordsTouched.map((r) => r.originalText)).toEqual(['Dr. John Smith']);
+    }
+  });
+
+  test('prefers the manual span when both start at the same place', () => {
+    const tied = makeSpan(5, 13, 'PERSON', 'Dr. John');
+    const result = anonymize(text, [tied, manual]);
+    expect(result.text).toBe('Meet [PERSON_1]');
+    expect(result.entityMap.getOriginal('[PERSON_1]')).toBe('Dr. John Smith');
   });
 });
 

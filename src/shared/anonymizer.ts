@@ -28,6 +28,28 @@ export interface VaultAnonymizeResult extends AnonymizeResult {
 }
 
 /**
+ * Sorts spans by start and drops any that overlap an earlier kept span, so
+ * the slicing cursor never moves backwards. On equal starts a manual span
+ * wins over a detected one, then the longer span wins.
+ */
+function nonOverlappingSpans(spans: PiiSpan[]): PiiSpan[] {
+  const sorted = [...spans].sort(
+    (a, b) =>
+      a.start - b.start ||
+      Number(b.source === 'manual') - Number(a.source === 'manual') ||
+      (b.end - b.start) - (a.end - a.start),
+  );
+  const kept: PiiSpan[] = [];
+  let lastEnd = 0;
+  for (const span of sorted) {
+    if (span.start < lastEnd) continue;
+    kept.push(span);
+    lastEnd = span.end;
+  }
+  return kept;
+}
+
+/**
  * Anonymize text by replacing detected PII spans with typed placeholders.
  *
  * This is the simple, vault-less path retained for backwards compatibility
@@ -50,8 +72,7 @@ export function anonymize(
     return { text: originalText, entityMap };
   }
 
-  // Sort spans by start position (should already be sorted from merger)
-  const sorted = [...spans].sort((a, b) => a.start - b.start);
+  const sorted = nonOverlappingSpans(spans);
 
   let result = '';
   let cursor = 0;
@@ -110,7 +131,7 @@ export function anonymizeWithVault(
     return { text: originalText, entityMap, vaultData, recordsTouched };
   }
 
-  const sorted = [...spans].sort((a, b) => a.start - b.start);
+  const sorted = nonOverlappingSpans(spans);
   let result = '';
   let cursor = 0;
 
