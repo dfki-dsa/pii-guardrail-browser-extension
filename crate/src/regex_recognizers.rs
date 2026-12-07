@@ -321,4 +321,70 @@ mod tests {
             .collect();
         assert_eq!(emails.len(), 0);
     }
+
+    /// Asserts no span starts or ends inside a word, i.e. directly next to a
+    /// (possibly non-ASCII) alphanumeric character.
+    fn assert_no_mid_word_spans(text: &str) {
+        for span in detect_regex(text) {
+            let before = text[..span.start].chars().next_back();
+            let after = text[span.end..].chars().next();
+            assert!(
+                !before.is_some_and(char::is_alphanumeric),
+                "span {span:?} starts mid-word in {text:?}"
+            );
+            assert!(
+                !after.is_some_and(char::is_alphanumeric),
+                "span {span:?} ends mid-word in {text:?}"
+            );
+        }
+    }
+
+    // `\b` must stay Unicode-aware (regex `unicode-perl` feature): with an
+    // ASCII-only `\b`, `ü` counts as a non-word char and "ller@example.com"
+    // would match as a partial email.
+    #[test]
+    fn test_unicode_word_boundary_no_partial_email() {
+        let text = "müller@example.com";
+        let emails: Vec<_> = detect_regex(text)
+            .into_iter()
+            .filter(|s| s.entity_type == EntityType::Email)
+            .collect();
+        assert!(
+            emails.iter().all(|s| s.text == text),
+            "expected the whole email or none, got {emails:?}"
+        );
+        assert!(!emails.iter().any(|s| s.text == "ller@example.com"));
+        assert_no_mid_word_spans(text);
+    }
+
+    #[test]
+    fn test_unicode_word_boundary_no_mid_word_matches() {
+        for text in ["Büro15.01.1990", "Straße192.168.1.1"] {
+            assert_no_mid_word_spans(text);
+        }
+    }
+
+    #[test]
+    fn test_unicode_word_boundary_german_sentence() {
+        let text = "Grüße, mein Name ist David, E-Mail müller@example.de, Tel +49 30 12345678";
+        let spans = detect_regex(text);
+
+        let emails: Vec<_> = spans
+            .iter()
+            .filter(|s| s.entity_type == EntityType::Email)
+            .collect();
+        assert!(
+            emails.iter().all(|s| s.text == "müller@example.de"),
+            "expected the whole email or none, got {emails:?}"
+        );
+
+        let phones: Vec<_> = spans
+            .iter()
+            .filter(|s| s.entity_type == EntityType::Phone)
+            .collect();
+        assert_eq!(phones.len(), 1, "got {phones:?}");
+        assert_eq!(phones[0].text, "+49 30 12345678");
+
+        assert_no_mid_word_spans(text);
+    }
 }
