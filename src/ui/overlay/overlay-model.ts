@@ -10,6 +10,7 @@
 
 import { derived, get, writable, type Readable, type Writable } from 'svelte/store';
 import type { EntityType, FeedbackEntry, PiiSpan } from '../../shared/message-types';
+import { mergeOverlappingSpans } from '../../shared/anonymizer';
 import { defaultApprovals, reviewGroupKey } from '../../shared/review-defaults';
 import {
   byteOffsetToStringIndex,
@@ -242,23 +243,19 @@ export class OverlayModel {
 
   /**
    * True for the one index of each group of identical values that is listed:
-   * the first occurrence not covered by a hand-marked span, or the first
-   * occurrence when all of them are covered.
+   * the first occurrence not fully covered by a hand-marked span. A group
+   * whose every occurrence is covered is not listed until a mark is removed.
    */
   private isListed(index: number, states: SpanState[], manuals: PiiSpan[]): boolean {
     const members = this.groups[index];
-    const listed = members.find((i) => !overlapsAny(states[i].span, manuals)) ?? members[0];
-    return listed === index;
+    return members.find((i) => !isCoveredByManual(states[i].span, manuals)) === index;
   }
 
   toggle(index: number, enabled: boolean): void {
-    const manuals = get(this.manualSpans);
     this.spanStates.update((states) => {
       if (!states[index]) return states;
       const next = states.slice();
       for (const i of this.groups[index]) {
-        // An occurrence inside a hand-marked span stays off.
-        if (enabled && overlapsAny(next[i].span, manuals)) continue;
         next[i] = { ...next[i], enabled, manualOverride: true };
       }
       return next;
@@ -342,8 +339,10 @@ export class OverlayModel {
   /**
    * Mark `text` by hand. `range` (UTF-16 offsets into the original text)
    * pins the exact occurrence the user selected; without it, or if it does
-   * not match `text`, the first occurrence is used. Detected occurrences and
-   * earlier hand-marked spans that overlap the new one give way to it.
+   * not match `text`, the first occurrence is used. Earlier hand-marked spans
+   * it fully covers give way to it; detected occurrences it fully covers are
+   * hidden while it exists, without changing their own state. Spans that only
+   * partly overlap it are kept, and are merged with it when replacing.
    */
   addManual(
     text: string,
@@ -371,16 +370,9 @@ export class OverlayModel {
       source: 'manual',
     };
     this.manualSpans.update((spans) => [
-      ...spans.filter((m) => !overlaps(m, span)),
+      ...spans.filter((m) => !covers(span, m)),
       span,
     ]);
-    this.spanStates.update((states) =>
-      states.some((s) => overlaps(s.span, span))
-        ? states.map((s) =>
-            overlaps(s.span, span) ? { ...s, enabled: false, manualOverride: true } : s,
-          )
-        : states,
-    );
     this.callbacks.onFeedback({
       text,
       detectedType: null,
@@ -420,10 +412,7 @@ export class OverlayModel {
     this.destroyed = true;
     const states = get(this.spanStates);
     const manuals = get(this.manualSpans);
-    const approved = states
-      .filter((s) => s.enabled)
-      .map((s) => ({ ...s.span, entity_type: s.entityType }));
-    const all = [...approved, ...manuals];
+    const all = [...approvedDetections(states, manuals), ...manuals];
     this.callbacks.onConfirm(all);
     return all;
   }
@@ -498,7 +487,7 @@ function buildHighlightedHtml(
     | { kind: 'manual'; span: PiiSpan };
   const markers: Marker[] = [];
   states.forEach((state, index) => {
-    if (state.span.inCodeBlock) return;
+    if (state.span.inCodeBlock || isCoveredByManual(state.span, manuals)) return;
     markers.push({ kind: 'detected', index, state });
   });
   manuals.forEach((span) => markers.push({ kind: 'manual', span }));
@@ -544,22 +533,17 @@ function buildPreview(
   manuals: PiiSpan[],
   resolver: PreviewResolver | null,
 ): string {
-  const enabled = states
-    .filter((s) => s.enabled)
-    .map((s) => ({ ...s.span, entity_type: s.entityType }));
-  const all = [...enabled, ...manuals].sort(
-    (a, b) =>
-      a.start - b.start ||
-      Number(b.source === 'manual') - Number(a.source === 'manual') ||
-      (b.end - b.start) - (a.end - a.start),
-  );
+  // Same overlap handling as the real anonymiser, so the preview matches it.
+  const all = mergeOverlappingSpans(originalText, [
+    ...approvedDetections(states, manuals),
+    ...manuals,
+  ]);
   const counters: Record<string, number> = {};
   let result = '';
   let cursor = 0;
   for (const span of all) {
     const start = byteOffsetToStringIndex(originalText, span.start);
     const end = byteOffsetToStringIndex(originalText, span.end);
-    if (start < cursor) continue;
     result += escapeHtml(originalText.slice(cursor, start));
     counters[span.entity_type] = (counters[span.entity_type] || 0) + 1;
     const token = resolver
@@ -575,12 +559,19 @@ function buildPreview(
   return result;
 }
 
-function overlaps(a: PiiSpan, b: PiiSpan): boolean {
-  return a.start < b.end && b.start < a.end;
+/** Ticked detections not hidden by a hand-marked span, with their chosen type. */
+function approvedDetections(states: SpanState[], manuals: PiiSpan[]): PiiSpan[] {
+  return states
+    .filter((s) => s.enabled && !isCoveredByManual(s.span, manuals))
+    .map((s) => ({ ...s.span, entity_type: s.entityType }));
 }
 
-function overlapsAny(span: PiiSpan, others: PiiSpan[]): boolean {
-  return others.some((o) => overlaps(span, o));
+function covers(outer: PiiSpan, inner: PiiSpan): boolean {
+  return outer.start <= inner.start && outer.end >= inner.end;
+}
+
+function isCoveredByManual(span: PiiSpan, manuals: PiiSpan[]): boolean {
+  return manuals.some((m) => covers(m, span));
 }
 
 function escapeHtml(text: string): string {

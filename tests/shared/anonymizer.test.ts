@@ -208,6 +208,47 @@ describe('anonymize overlapping spans', () => {
   });
 });
 
+describe('anonymize crossing spans', () => {
+  const text = 'John Smith Jones';
+  const detected = makeSpan(0, 10, 'PERSON', 'John Smith');
+  const blocklisted: PiiSpan = { ...makeSpan(5, 16, 'MISC', 'Smith Jones', 1), source: 'manual' };
+
+  test('merges them so no part of either is left in clear', () => {
+    for (const spans of [[detected, blocklisted], [blocklisted, detected]]) {
+      const result = anonymize(text, spans);
+      expect(result.text).toBe('[MISC_1]');
+      expect(result.entityMap.getOriginal('[MISC_1]')).toBe('John Smith Jones');
+    }
+  });
+
+  test('keeps the detected type when neither span is manual', () => {
+    const other = makeSpan(5, 16, 'PERSON', 'Smith Jones');
+    expect(anonymize(text, [detected, other]).text).toBe('[PERSON_1]');
+  });
+
+  test('does the same through the vault', () => {
+    for (const spans of [[detected, blocklisted], [blocklisted, detected]]) {
+      const result = anonymizeWithVault(text, spans, emptyVaultData(), 'placeholder');
+      expect(result.text).toBe('[MISC_1]');
+      expect(result.recordsTouched.map((r) => r.originalText)).toEqual(['John Smith Jones']);
+    }
+  });
+
+  test('slices the merged text by UTF-8 byte offsets', () => {
+    const umlauts = 'Jürgen Müller Groß';
+    const first = makeSpan(0, utf8ByteLength('Jürgen Müller'), 'PERSON', 'Jürgen Müller');
+    const second = makeSpan(
+      utf8ByteLength('Jürgen '),
+      utf8ByteLength(umlauts),
+      'PERSON',
+      'Müller Groß',
+    );
+    const result = anonymize(umlauts, [first, second]);
+    expect(result.text).toBe('[PERSON_1]');
+    expect(result.entityMap.getOriginal('[PERSON_1]')).toBe(umlauts);
+  });
+});
+
 describe('anonymize detector offsets', () => {
   test('uses UTF-8 byte offsets from the WASM detector', () => {
     const text = 'Customer Müller uses mueller@example.com';

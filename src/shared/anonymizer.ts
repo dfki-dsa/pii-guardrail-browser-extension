@@ -1,6 +1,6 @@
 import type { PiiSpan } from './message-types';
 import { EntityMap } from './entity-map';
-import { byteOffsetToStringIndex } from './text-offsets';
+import { byteOffsetToStringIndex, sliceTextByByteOffsets } from './text-offsets';
 import {
   type IdentityVaultData,
   type IdentityRecord,
@@ -28,11 +28,13 @@ export interface VaultAnonymizeResult extends AnonymizeResult {
 }
 
 /**
- * Sorts spans by start and drops any that overlap an earlier kept span, so
- * the slicing cursor never moves backwards. On equal starts a manual span
- * wins over a detected one, then the longer span wins.
+ * Sorts spans by start and resolves overlaps so the slicing cursor never
+ * moves backwards. A span inside an earlier one is dropped; a span that
+ * crosses past the end of an earlier one is merged into it, so every byte
+ * covered by any span stays covered. On equal starts a manual span wins over
+ * a detected one, then the longer span wins; a merge keeps the manual type.
  */
-function nonOverlappingSpans(spans: PiiSpan[]): PiiSpan[] {
+export function mergeOverlappingSpans(originalText: string, spans: PiiSpan[]): PiiSpan[] {
   const sorted = [...spans].sort(
     (a, b) =>
       a.start - b.start ||
@@ -40,11 +42,21 @@ function nonOverlappingSpans(spans: PiiSpan[]): PiiSpan[] {
       (b.end - b.start) - (a.end - a.start),
   );
   const kept: PiiSpan[] = [];
-  let lastEnd = 0;
   for (const span of sorted) {
-    if (span.start < lastEnd) continue;
-    kept.push(span);
-    lastEnd = span.end;
+    const prev = kept[kept.length - 1];
+    if (!prev || span.start >= prev.end) {
+      kept.push(span);
+    } else if (span.end > prev.end) {
+      const manualWins = span.source === 'manual' && prev.source !== 'manual';
+      kept[kept.length - 1] = {
+        ...prev,
+        end: span.end,
+        text: sliceTextByByteOffsets(originalText, prev.start, span.end),
+        entity_type: manualWins ? span.entity_type : prev.entity_type,
+        source: manualWins ? 'manual' : prev.source,
+        score: Math.max(prev.score, span.score),
+      };
+    }
   }
   return kept;
 }
@@ -72,7 +84,7 @@ export function anonymize(
     return { text: originalText, entityMap };
   }
 
-  const sorted = nonOverlappingSpans(spans);
+  const sorted = mergeOverlappingSpans(originalText, spans);
 
   let result = '';
   let cursor = 0;
@@ -131,7 +143,7 @@ export function anonymizeWithVault(
     return { text: originalText, entityMap, vaultData, recordsTouched };
   }
 
-  const sorted = nonOverlappingSpans(spans);
+  const sorted = mergeOverlappingSpans(originalText, spans);
   let result = '';
   let cursor = 0;
 
