@@ -158,7 +158,7 @@ pub fn apply_context_boost(spans: &mut [PiiSpan], text: &str, window_size: usize
         // `window_size` tokens separate it from the span, so each side holds up
         // to `window_size + 1` tokens.
         let before_end = tokens.partition_point(|&(_, te, _)| te <= span.start);
-        let before_start = before_end.saturating_sub(window_size + 1);
+        let before_start = before_end.saturating_sub(window_size.saturating_add(1));
         let after_start = tokens.partition_point(|&(ts, _, _)| ts < span.end);
         let after_end = after_start
             .saturating_add(window_size)
@@ -300,6 +300,16 @@ mod tests {
         assert!(!boosted("name a David", "David", 0));
         assert!(boosted("David name", "David", 0));
         assert!(!boosted("David a name", "David", 0));
+    }
+
+    #[test]
+    fn test_window_size_usize_max_does_not_overflow() {
+        // `window_size + 1` must saturate instead of wrapping to zero (release)
+        // or panicking (debug).
+        let text = "my name is David";
+        let mut spans = vec![make_span(11, 16, EntityType::Person, 0.70)];
+        apply_context_boost(&mut spans, text, usize::MAX, 0.15);
+        assert!((spans[0].score - 0.85).abs() < 1e-9);
     }
 
     #[test]
