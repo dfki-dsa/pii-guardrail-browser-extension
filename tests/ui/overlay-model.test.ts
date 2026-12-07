@@ -351,4 +351,18 @@ describe('review pop-up: marking by hand over a detected value', () => {
     expect(approved.map((s) => s.text)).toEqual(['John Smith', 'Smith Jones']);
     expect(anonymize(text, approved).text).toBe('[PERSON_1]');
   });
+
+  it('applies the chosen type when a mark sits inside a larger detection', () => {
+    const text = 'Meet Dr. John Smith';
+    const detected: PiiSpan[] = [
+      { start: 5, end: 19, entity_type: 'PERSON', score: 0.9, text: 'Dr. John Smith', source: 'ner' },
+    ];
+    const m = new OverlayModel(text, detected, callbacks(), 0.5);
+
+    expect(m.addManual('John', 'ORGANIZATION', { start: 9, end: 13 })).toBe(true);
+
+    expect(get(m.previewText)).toContain('[ORGANIZATION_1]');
+    expect(get(m.previewText)).not.toMatch(/Dr\. |John| Smith/);
+    expect(anonymize(text, m.confirm()).text).toBe('Meet [ORGANIZATION_1]');
+  });
 });

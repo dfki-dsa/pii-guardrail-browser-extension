@@ -206,6 +206,28 @@ describe('anonymize overlapping spans', () => {
     expect(result.text).toBe('Meet [PERSON_1]');
     expect(result.entityMap.getOriginal('[PERSON_1]')).toBe('Dr. John Smith');
   });
+
+  describe('manual span inside a larger detected one', () => {
+    const outer = makeSpan(5, 19, 'PERSON', 'Dr. John Smith');
+    const inner: PiiSpan = { ...makeSpan(9, 13, 'ORGANIZATION', 'John', 1), source: 'manual' };
+
+    test('applies the manual type to the whole detected range', () => {
+      for (const spans of [[outer, inner], [inner, outer]]) {
+        const result = anonymize(text, spans);
+        expect(result.text).toBe('Meet [ORGANIZATION_1]');
+        expect(result.entityMap.getOriginal('[ORGANIZATION_1]')).toBe('Dr. John Smith');
+      }
+    });
+
+    test('does the same through the vault', () => {
+      for (const spans of [[outer, inner], [inner, outer]]) {
+        const result = anonymizeWithVault(text, spans, emptyVaultData(), 'placeholder');
+        expect(result.text).toBe('Meet [ORGANIZATION_1]');
+        expect(result.text).not.toMatch(/Dr\. | Smith/);
+        expect(result.recordsTouched.map((r) => r.originalText)).toEqual(['Dr. John Smith']);
+      }
+    });
+  });
 });
 
 describe('anonymize crossing spans', () => {
