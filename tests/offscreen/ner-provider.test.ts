@@ -1,4 +1,5 @@
 import {
+  alignedTokensToSpans,
   applyNerThresholdPolicy,
   chunkTextForNer,
   createFixtureNerProvider,
@@ -779,6 +780,32 @@ describe('transformers NER provider', () => {
         score: 0.86,
       }),
     ]);
+  });
+
+  describe('enabled entity types', () => {
+    const text = 'Ada born 1990-01-15';
+    const output = [
+      { index: 0, entity: 'B-PERSON_NAME', score: 0.9, word: 'Ada', start: 0, end: 3 },
+      { index: 1, entity: 'B-DATE_OF_BIRTH', score: 0.9, word: '1990-01-15', start: 9, end: 19 },
+    ];
+    const ranges = [{ start: 0, end: 3 }, { start: 9, end: 19 }];
+    const onlyPerson = new Set(['PERSON'] as const);
+
+    test('alignedTokensToSpans skips disabled types before grouping', () => {
+      expect(alignedTokensToSpans(text, output, ranges, 'bardsai', onlyPerson)).toEqual([
+        expect.objectContaining({ entity_type: 'PERSON', text: 'Ada' }),
+      ]);
+      expect(alignedTokensToSpans(text, output, ranges, 'bardsai').map((s) => s.entity_type))
+        .toEqual(['PERSON', 'DATE']);
+    });
+
+    test('transformerOutputToSpans skips disabled types before grouping', () => {
+      expect(transformerOutputToSpans(text, output, 'bardsai', onlyPerson)).toEqual([
+        expect.objectContaining({ entity_type: 'PERSON', text: 'Ada' }),
+      ]);
+      expect(transformerOutputToSpans(text, output, 'bardsai').map((s) => s.entity_type))
+        .toEqual(['PERSON', 'DATE']);
+    });
   });
 });
 

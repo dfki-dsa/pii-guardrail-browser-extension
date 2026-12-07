@@ -193,7 +193,12 @@ async function externalNerSpansFor(
     });
 
     try {
-      const spans = signal ? await provider.detect(text, signal) : await provider.detect(text);
+      const enabledTypes = config?.enabled_types ? new Set(config.enabled_types) : undefined;
+      const spans = enabledTypes
+        ? await provider.detect(text, signal, enabledTypes)
+        : signal
+          ? await provider.detect(text, signal)
+          : await provider.detect(text);
       throwIfAborted(signal);
       const nerMs = Math.round(performance.now() - startedAt);
       const timings = provider.getLastTiming?.();

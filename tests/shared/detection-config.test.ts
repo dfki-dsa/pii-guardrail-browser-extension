@@ -50,6 +50,24 @@ describe('detection config from settings', () => {
     );
   });
 
+  test('populates enabled entity types from enabled groups', () => {
+    const config = detectionOptionsFromSettings({
+      ...DEFAULT_SETTINGS,
+      groupsEnabled: { ...DEFAULT_SETTINGS.groupsEnabled, 'Low-signal': false },
+    });
+
+    expect(config.enabled_types).toEqual(expect.arrayContaining(['PERSON', 'EMAIL', 'IBAN']));
+    expect(config.enabled_types).not.toEqual(
+      expect.arrayContaining([expect.stringMatching(/^(URL|DATE|MISC)$/)])
+    );
+  });
+
+  test('lets explicit request config override enabled entity types', () => {
+    const config = detectionOptionsFromSettings(DEFAULT_SETTINGS, { enabled_types: ['DATE'] });
+
+    expect(config.enabled_types).toEqual(['DATE']);
+  });
+
   test('builds a failed fallback status for active providers', () => {
     expect(fallbackNerStatus('fixture', 'status check failed')).toEqual({
       mode: 'fixture',

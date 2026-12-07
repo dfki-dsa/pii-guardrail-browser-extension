@@ -48,6 +48,13 @@ export function defaultGroupsEnabled(): Record<GroupName, boolean> {
   return { ...GROUP_DEFAULT_ON };
 }
 
+/** All entity types whose group is enabled. */
+export function enabledEntityTypes(groupsEnabled: Record<GroupName, boolean>): EntityType[] {
+  return GROUP_NAMES.filter((group) => groupsEnabled[group] !== false).flatMap(
+    (group) => GROUP_MEMBERS[group],
+  );
+}
+
 /** Filter spans to only those whose group is enabled. */
 export function filterByGroup(
   spans: import('./message-types').PiiSpan[],

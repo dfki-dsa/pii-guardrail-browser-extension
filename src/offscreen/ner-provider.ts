@@ -34,7 +34,12 @@ export interface NerProvider {
   readonly mode: NerProviderMode;
   readonly model?: NerModelKey;
   readonly modelLabel?: string;
-  detect(text: string, signal?: AbortSignal): Promise<PiiSpan[]>;
+  /** `enabledTypes` drops other entity types before grouping; omitted means all types. */
+  detect(
+    text: string,
+    signal?: AbortSignal,
+    enabledTypes?: ReadonlySet<EntityType>
+  ): Promise<PiiSpan[]>;
   getLastTiming?(): NerTimingInfo | undefined;
   getDevice?(): NerInferenceDevice | undefined;
 }
@@ -720,12 +725,17 @@ function fixtureSpan(originalText: string, fixture: FixtureEntity, startIndex: n
 export function createFixtureNerProvider(): NerProvider {
   return {
     mode: 'fixture',
-    async detect(text: string, signal?: AbortSignal): Promise<PiiSpan[]> {
+    async detect(
+      text: string,
+      signal?: AbortSignal,
+      enabledTypes?: ReadonlySet<EntityType>
+    ): Promise<PiiSpan[]> {
       throwIfAborted(signal);
       const spans: PiiSpan[] = [];
 
       for (const fixture of FIXTURE_ENTITIES) {
         throwIfAborted(signal);
+        if (enabledTypes && !enabledTypes.has(fixture.entityType)) continue;
         let searchFrom = 0;
         while (searchFrom < text.length) {
           throwIfAborted(signal);
@@ -1008,11 +1018,12 @@ function transformerItemToSpan(
   text: string,
   item: TokenClassificationItem,
   searchFrom: number,
-  modelKey: NerModelKey
+  modelKey: NerModelKey,
+  enabledTypes?: ReadonlySet<EntityType>
 ): { span: PiiSpan; nextSearchFrom: number } | null {
   const rawLabel = item.entity_group ?? item.entity;
   const entityType = mapTransformerLabelToEntityType(rawLabel, modelKey);
-  if (!entityType) return null;
+  if (!entityType || (enabledTypes && !enabledTypes.has(entityType))) return null;
 
   const range = fallbackCharacterRange(text, item, searchFrom);
   if (!range || range.start >= range.end) return null;
@@ -1243,7 +1254,8 @@ export function alignedTokensToSpans(
   text: string,
   output: readonly TokenClassificationItem[],
   ranges: readonly (TokenCharRange | null)[],
-  modelKey: NerModelKey = DEFAULT_NER_MODEL
+  modelKey: NerModelKey = DEFAULT_NER_MODEL,
+  enabledTypes?: ReadonlySet<EntityType>
 ): PiiSpan[] {
   const predictions: AlignedTokenPrediction[] = [];
 
@@ -1253,6 +1265,7 @@ export function alignedTokensToSpans(
     const rawLabel = item.entity_group ?? item.entity;
     const entityType = mapTransformerLabelToEntityType(rawLabel, modelKey);
     if (!entityType || !rawLabel) continue;
+    if (enabledTypes && !enabledTypes.has(entityType)) continue;
 
     const range = ranges[item.index];
     if (!range || range.start >= range.end) continue;
@@ -1311,13 +1324,14 @@ export function alignedTokensToSpans(
 export function transformerOutputToSpans(
   text: string,
   output: TokenClassificationItem[],
-  modelKey: NerModelKey = DEFAULT_NER_MODEL
+  modelKey: NerModelKey = DEFAULT_NER_MODEL,
+  enabledTypes?: ReadonlySet<EntityType>
 ): PiiSpan[] {
   const spans: PiiSpan[] = [];
   let searchFrom = 0;
 
   for (const item of output) {
-    const converted = transformerItemToSpan(text, item, searchFrom, modelKey);
+    const converted = transformerItemToSpan(text, item, searchFrom, modelKey, enabledTypes);
     if (!converted) continue;
 
     spans.push(converted.span);
@@ -1445,7 +1459,8 @@ export function createTransformersNerProvider(
   async function detectChunked(
     text: string,
     classifier: TokenClassificationPipeline,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    enabledTypes?: ReadonlySet<EntityType>
   ): Promise<{ spans: PiiSpan[]; chunkCount: number }> {
     throwIfAborted(signal);
     const tokenizer = classifier.tokenizer;
@@ -1479,8 +1494,8 @@ export function createTransformersNerProvider(
 
       const converted = (
         useOffsets
-          ? alignedTokensToSpans(chunk.text, output, ranges, model.key)
-          : transformerOutputToSpans(chunk.text, output, model.key)
+          ? alignedTokensToSpans(chunk.text, output, ranges, model.key, enabledTypes)
+          : transformerOutputToSpans(chunk.text, output, model.key, enabledTypes)
       ).map((span) => shiftSpanToOriginalText(span, chunk));
 
       debugLog('[PG:ner] detect: chunk inference', {
@@ -1515,7 +1530,11 @@ export function createTransformersNerProvider(
     mode: 'transformers',
     model: model.key,
     modelLabel: model.label,
-    async detect(text: string, signal?: AbortSignal): Promise<PiiSpan[]> {
+    async detect(
+      text: string,
+      signal?: AbortSignal,
+      enabledTypes?: ReadonlySet<EntityType>
+    ): Promise<PiiSpan[]> {
       throwIfAborted(signal);
       const startedAt = performance.now();
       const wasCold = !pipelineReady;
@@ -1527,7 +1546,7 @@ export function createTransformersNerProvider(
       const classifier = await ensurePipeline();
       throwIfAborted(signal);
       const inferenceStartedAt = performance.now();
-      const { spans, chunkCount } = await detectChunked(text, classifier, signal);
+      const { spans, chunkCount } = await detectChunked(text, classifier, signal, enabledTypes);
       throwIfAborted(signal);
       const inferenceMs = Math.round(performance.now() - inferenceStartedAt);
       const totalMs = Math.round(performance.now() - startedAt);
