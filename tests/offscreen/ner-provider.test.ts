@@ -806,6 +806,42 @@ describe('transformers NER provider', () => {
       expect(transformerOutputToSpans(text, output, 'bardsai').map((s) => s.entity_type))
         .toEqual(['PERSON', 'DATE']);
     });
+
+    test('transformerOutputToSpans advances the search cursor past disabled items', () => {
+      const repeated = 'Paris met Paris';
+      const spans = transformerOutputToSpans(
+        repeated,
+        [
+          { entity_group: 'LOCATION', score: 0.9, word: 'Paris' },
+          { entity_group: 'PERSON_NAME', score: 0.9, word: 'Paris' },
+        ],
+        'bardsai',
+        onlyPerson
+      );
+
+      expect(spans).toEqual([
+        expect.objectContaining({ entity_type: 'PERSON', text: 'Paris', start: 10, end: 15 }),
+      ]);
+    });
+
+    test('alignedTokensToSpans stitches an enabled EMAIL across a disabled domain tail', () => {
+      const email = 'Email alice@büro.de';
+      const spans = alignedTokensToSpans(
+        email,
+        [
+          { index: 0, entity: 'B-EMAIL_ADDRESS', score: 0.9, word: 'alice@' },
+          { index: 1, entity: 'B-ORGANIZATION_NAME', score: 0.9, word: 'büro.de' },
+        ],
+        [{ start: 6, end: 12 }, { start: 12, end: 19 }],
+        'bardsai',
+        new Set(['EMAIL'] as const)
+      );
+
+      expect(spans).toEqual([
+        expect.objectContaining({ entity_type: 'EMAIL', text: 'alice@büro.de' }),
+      ]);
+      expect(spans.filter((span) => span.entity_type === 'ORGANIZATION')).toEqual([]);
+    });
   });
 });
 

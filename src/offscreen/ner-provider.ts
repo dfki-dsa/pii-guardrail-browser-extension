@@ -1020,13 +1020,18 @@ function transformerItemToSpan(
   searchFrom: number,
   modelKey: NerModelKey,
   enabledTypes?: ReadonlySet<EntityType>
-): { span: PiiSpan; nextSearchFrom: number } | null {
+): { span: PiiSpan | null; nextSearchFrom: number } | null {
   const rawLabel = item.entity_group ?? item.entity;
   const entityType = mapTransformerLabelToEntityType(rawLabel, modelKey);
-  if (!entityType || (enabledTypes && !enabledTypes.has(entityType))) return null;
+  if (!entityType) return null;
 
   const range = fallbackCharacterRange(text, item, searchFrom);
   if (!range || range.start >= range.end) return null;
+
+  // A disabled item still consumes its occurrence, so the next search starts after it.
+  if (enabledTypes && !enabledTypes.has(entityType)) {
+    return { span: null, nextSearchFrom: range.end };
+  }
 
   const start = byteLength(text.slice(0, range.start));
   const end = byteLength(text.slice(0, range.end));
@@ -1265,7 +1270,12 @@ export function alignedTokensToSpans(
     const rawLabel = item.entity_group ?? item.entity;
     const entityType = mapTransformerLabelToEntityType(rawLabel, modelKey);
     if (!entityType || !rawLabel) continue;
-    if (enabledTypes && !enabledTypes.has(entityType)) continue;
+    // Disabled domain-tail types stay as evidence for stitchEmailDomains.
+    if (
+      enabledTypes &&
+      !enabledTypes.has(entityType) &&
+      !(enabledTypes.has('EMAIL') && EMAIL_DOMAIN_TAIL_TYPES.has(entityType))
+    ) continue;
 
     const range = ranges[item.index];
     if (!range || range.start >= range.end) continue;
@@ -1318,7 +1328,8 @@ export function alignedTokensToSpans(
   }
   flush();
 
-  return stitchEmailDomains(text, closeIntraRunGaps(text, grouped, modelKey), modelKey);
+  return stitchEmailDomains(text, closeIntraRunGaps(text, grouped, modelKey), modelKey)
+    .filter((span) => !enabledTypes || enabledTypes.has(span.entity_type));
 }
 
 export function transformerOutputToSpans(
@@ -1334,7 +1345,7 @@ export function transformerOutputToSpans(
     const converted = transformerItemToSpan(text, item, searchFrom, modelKey, enabledTypes);
     if (!converted) continue;
 
-    spans.push(converted.span);
+    if (converted.span) spans.push(converted.span);
     searchFrom = converted.nextSearchFrom;
   }
 
