@@ -96,11 +96,13 @@ export function applyBlocklist(text: string, spans: PiiSpan[], blocklist: Blockl
   for (const entry of blocklist) {
     const matches = matchPattern(text, entry.pattern);
     for (const match of matches) {
-      const alreadyCovered = result.some((s) => s.start === match.start && s.end === match.end);
+      const start = stringIndexToByteOffset(text, match.start);
+      const end = stringIndexToByteOffset(text, match.end);
+      const alreadyCovered = result.some((s) => s.start === start && s.end === end);
       if (alreadyCovered) continue;
       result.push({
-        start: match.start,
-        end: match.end,
+        start,
+        end,
         entity_type: entry.scope === 'any' ? 'MISC' : entry.scope,
         score: 1.0,
         text: match.text,

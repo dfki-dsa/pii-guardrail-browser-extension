@@ -1,5 +1,10 @@
 import { applyBlocklist, applyAllowlist } from '../../src/shared/feedback';
+import { anonymize } from '../../src/shared/anonymizer';
 import type { BlocklistEntry, AllowlistEntry, PiiSpan } from '../../src/shared/message-types';
+
+function byteLen(s: string): number {
+  return new TextEncoder().encode(s).length;
+}
 
 function span(
   text: string,
@@ -119,6 +124,41 @@ describe('applyBlocklist', () => {
     expect(result).toHaveLength(1);
     expect(result[0].score).toBe(1.0);
     expect(result[0].source).toBe('manual');
+  });
+});
+
+describe('applyBlocklist with multibyte text (UTF-8 byte offsets)', () => {
+  test('German umlauts: injected span uses UTF-8 byte offsets', () => {
+    const text = 'Grüße an Projekt Phönix';
+    const result = applyBlocklist(text, [], [blockEntry('Phönix')]);
+    expect(result).toHaveLength(1);
+    const start = byteLen('Grüße an Projekt ');
+    expect(result[0].start).toBe(start);
+    expect(result[0].end).toBe(start + byteLen('Phönix'));
+    expect(result[0].text).toBe('Phönix');
+  });
+
+  test('4-byte emoji prefix: injected span uses UTF-8 byte offsets', () => {
+    const text = '🔒 Project Bluebird';
+    const result = applyBlocklist(text, [], [blockEntry('Project Bluebird')]);
+    expect(result).toHaveLength(1);
+    const start = byteLen('🔒 ');
+    expect(result[0].start).toBe(start);
+    expect(result[0].end).toBe(start + byteLen('Project Bluebird'));
+  });
+
+  test('no duplicate when detector span has same byte range after multibyte prefix', () => {
+    const text = 'Grüße Project Bluebird';
+    const start = byteLen('Grüße ');
+    const existing = span('Project Bluebird', start, start + byteLen('Project Bluebird'), 'ORGANIZATION');
+    const result = applyBlocklist(text, [existing], [blockEntry('Project Bluebird')]);
+    expect(result).toHaveLength(1);
+  });
+
+  test('anonymize replaces blocklisted multibyte word cleanly', () => {
+    const text = 'Grüße an Projekt Phönix';
+    const spans = applyBlocklist(text, [], [blockEntry('Phönix')]);
+    expect(anonymize(text, spans).text).toBe('Grüße an Projekt [MISC_1]');
   });
 });
 
