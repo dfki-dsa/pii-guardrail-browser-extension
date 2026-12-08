@@ -490,6 +490,38 @@ describe('FileGuardFlow', () => {
       return h;
     }
 
+    test('a paste confirmed while the vault is being saved keeps its mappings', async () => {
+      const h = emailHarness();
+      h.commitVault.mockImplementationOnce(async (vault: IdentityVaultData) => {
+        // The paste lands in the conversation map while this save is in flight.
+        h.entityMap.addExternal('[PERSON_4]', 'Jane');
+        h.vault = vault;
+      });
+
+      const done = h.hold([makeFile('a.txt', `Write to ${MINE}.`)]);
+      await click(REVIEW, 'pg-file-confirm-btn');
+      await done;
+
+      expect(h.entityMap.getOriginal('[PERSON_4]')).toBe('Jane');
+      expect(h.entityMap.getOriginal('[EMAIL_1]')).toBe(MINE);
+    });
+
+    test('a conversation map swapped in during the save is added to, not replaced', async () => {
+      const h = emailHarness();
+      const loaded = new EntityMap({ '[PERSON_1]': 'Ada' });
+      h.commitVault.mockImplementationOnce(async (vault: IdentityVaultData) => {
+        h.entityMap = loaded;
+        h.vault = vault;
+      });
+
+      const done = h.hold([makeFile('a.txt', `Write to ${MINE}.`)]);
+      await click(REVIEW, 'pg-file-confirm-btn');
+      await done;
+
+      expect(h.entityMap).toBe(loaded);
+      expect(loaded.toStored()).toEqual({ '[PERSON_1]': 'Ada', '[EMAIL_1]': MINE });
+    });
+
     test('are kept, and the reviewed file’s identity is numbered after them', async () => {
       const h = emailHarness();
       const done = h.hold([makeFile('a.txt', `Write to ${MINE}.`)]);

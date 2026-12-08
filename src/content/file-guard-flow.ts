@@ -434,7 +434,15 @@ export class FileGuardFlow {
         return;
       }
 
-      if (committed.outputs.length > 0) this.deps.commitEntityMap(committed.entityMap);
+      if (committed.outputs.length > 0) {
+        // The rebuild worked on a copy of the conversation map taken before
+        // the vault was saved. A paste confirmed during that save, or a
+        // conversation loaded, changed the live map since: the file's
+        // mappings are added to it rather than the old copy put back.
+        const live = this.deps.getEntityMap();
+        live.adoptMissing(committed.entityMap);
+        this.deps.commitEntityMap(live);
+      }
       for (const output of committed.outputs) {
         outcome.upload.push({ order: output.order, file: output.file });
         outcome.sanitized.push(output.file);
