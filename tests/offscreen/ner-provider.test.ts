@@ -842,6 +842,25 @@ describe('transformers NER provider', () => {
       ]);
       expect(spans.filter((span) => span.entity_type === 'ORGANIZATION')).toEqual([]);
     });
+
+    test('alignedTokensToSpans does not let disabled domain-tail spans block USERNAME gap closing', () => {
+      const text = 'Login alice.asthma.admin ok';
+      const spans = alignedTokensToSpans(
+        text,
+        [
+          { index: 0, entity: 'B-CONTACT_HANDLE', score: 0.9, word: 'alice' },
+          { index: 1, entity: 'B-HEALTH_DATA', score: 0.95, word: 'asthma' },
+          { index: 2, entity: 'B-CONTACT_HANDLE', score: 0.9, word: 'admin' },
+        ],
+        [{ start: 6, end: 11 }, { start: 12, end: 18 }, { start: 19, end: 24 }],
+        'bardsai',
+        new Set(['EMAIL', 'USERNAME'] as const)
+      );
+
+      expect(spans).toEqual([
+        expect.objectContaining({ entity_type: 'USERNAME', text: 'alice.asthma.admin' }),
+      ]);
+    });
   });
 });
 

@@ -1328,8 +1328,32 @@ export function alignedTokensToSpans(
   }
   flush();
 
-  return stitchEmailDomains(text, closeIntraRunGaps(text, grouped, modelKey), modelKey)
-    .filter((span) => !enabledTypes || enabledTypes.has(span.entity_type));
+  if (!enabledTypes) {
+    return stitchEmailDomains(text, closeIntraRunGaps(text, grouped, modelKey), modelKey);
+  }
+
+  // Repair enabled spans without letting disabled email-tail evidence block
+  // unrelated intra-run merges (e.g. USERNAME-MISC-USERNAME).
+  const enabledGrouped: PiiSpan[] = [];
+  const disabledEmailTails: PiiSpan[] = [];
+  for (const span of grouped) {
+    if (enabledTypes.has(span.entity_type)) {
+      enabledGrouped.push(span);
+    } else if (EMAIL_DOMAIN_TAIL_TYPES.has(span.entity_type)) {
+      disabledEmailTails.push(span);
+    }
+  }
+
+  const repaired = closeIntraRunGaps(text, enabledGrouped, modelKey);
+  if (disabledEmailTails.length === 0) {
+    return stitchEmailDomains(text, repaired, modelKey);
+  }
+
+  const combined = [...repaired, ...disabledEmailTails].sort(
+    (a, b) => a.start - b.start || a.end - b.end
+  );
+  return stitchEmailDomains(text, combined, modelKey)
+    .filter((span) => enabledTypes.has(span.entity_type));
 }
 
 export function transformerOutputToSpans(
