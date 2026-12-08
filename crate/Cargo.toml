@@ -11,8 +11,9 @@ crate-type = ["cdylib", "rlib"]
 wasm-bindgen = "=0.2.118"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-regex = "1"
-js-sys = "0.3"
+# Only `unicode-perl` is needed: it keeps `\b`, `\d`, `\s`, `\w` Unicode-aware
+# while dropping the larger Unicode tables the patterns never use.
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl"] }
 
 # tract for ONNX inference (Phase 2 — stubbed for now)
 # tract-onnx = { version = "0.21", default-features = false }
@@ -21,5 +22,8 @@ js-sys = "0.3"
 wasm-bindgen-test = "=0.3.68"
 
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
