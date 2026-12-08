@@ -213,6 +213,30 @@ describe('offscreen detection flow', () => {
     );
   });
 
+  test('forwards enabled entity types to the provider only when configured', async () => {
+    const text = 'Ada Lovelace works at Acme Corp.';
+    const provider: NerProvider = {
+      mode: 'fixture',
+      detect: jest.fn().mockResolvedValue([]),
+    };
+    setNerProviderFactoryForTests(() => provider);
+
+    await detectWithExternalNer(text, {
+      ner_provider: 'fixture',
+      ner_enabled: true,
+      enabled_types: ['PERSON', 'EMAIL'],
+    });
+    await detectWithExternalNer(text, { ner_provider: 'fixture', ner_enabled: true });
+
+    expect(provider.detect).toHaveBeenNthCalledWith(
+      1,
+      text,
+      undefined,
+      new Set(['PERSON', 'EMAIL'])
+    );
+    expect(provider.detect).toHaveBeenNthCalledWith(2, text);
+  });
+
   test('uses BardsAI for invalid transformer model requests', async () => {
     const text = 'John Smith lives in Berlin.';
     const config = {

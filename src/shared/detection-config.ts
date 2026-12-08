@@ -1,4 +1,5 @@
 import type { DetectionOptions, NerProviderMode, NerStatus, Settings } from './message-types';
+import { enabledEntityTypes } from './category-groups';
 import { minResolvedThreshold } from './sensitivity-resolver';
 
 export function detectionOptionsFromSettings(
@@ -15,6 +16,7 @@ export function detectionOptionsFromSettings(
     ner_provider: provider,
     ner_model: model,
     ner_webgpu_dtype: overrides?.ner_webgpu_dtype ?? settings.nerWebGpuDtype,
+    enabled_types: enabledEntityTypes(settings.groupsEnabled),
     ...overrides,
     ...(provider === 'off' ? { ner_enabled: false } : {}),
   };

@@ -39,6 +39,10 @@ pub fn detect_with_external_spans(
     };
     ner_spans.extend(valid_external_ner_spans(text, external_ner_spans));
 
+    // Drop disabled entity types before they can shadow enabled spans in merging.
+    regex_spans.retain(|span| config.is_entity_type_enabled(span.entity_type));
+    ner_spans.retain(|span| config.is_entity_type_enabled(span.entity_type));
+
     // Stage 3: Checksum validation (filter out invalid regex matches)
     regex_spans.retain(|span| checksum::validate(span));
 
@@ -703,6 +707,92 @@ mod tests {
                 && span.text == "Ada Lovelace"
                 && span.source == DetectionSource::Ner
         }));
+    }
+
+    fn config_without(disabled: EntityType) -> PipelineConfig {
+        PipelineConfig {
+            enabled_types: Some(
+                [
+                    EntityType::Person,
+                    EntityType::Username,
+                    EntityType::Date,
+                    EntityType::Misc,
+                ]
+                .into_iter()
+                .filter(|t| *t != disabled)
+                .collect(),
+            ),
+            ..default_config()
+        }
+    }
+
+    fn has_span(spans: &[PiiSpan], entity_type: EntityType, text: &str) -> bool {
+        spans
+            .iter()
+            .any(|span| span.entity_type == entity_type && span.text == text)
+    }
+
+    const MISC_PERSON_TEXT: &str = "Contact Ada Lovelace today.";
+    const DATE_USERNAME_TEXT: &str = "Login as ada.15.01.1990 today.";
+
+    fn misc_shadowing_person_spans() -> Vec<PiiSpan> {
+        let text = MISC_PERSON_TEXT;
+        vec![
+            external_span(text, "Ada Lovelace today", EntityType::Misc, 0.99),
+            external_span(text, "Ada Lovelace", EntityType::Person, 0.75),
+        ]
+    }
+
+    fn username_overlapping_date_spans() -> Vec<PiiSpan> {
+        vec![external_span(
+            DATE_USERNAME_TEXT,
+            "ada.15.01.1990",
+            EntityType::Username,
+            0.75,
+        )]
+    }
+
+    #[test]
+    fn disabled_ner_type_does_not_shadow_enabled_overlapping_span() {
+        let result = detect_with_external_spans(
+            MISC_PERSON_TEXT,
+            &config_without(EntityType::Misc),
+            misc_shadowing_person_spans(),
+        );
+
+        assert!(!has_span(&result, EntityType::Misc, "Ada Lovelace today"));
+        assert!(has_span(&result, EntityType::Person, "Ada Lovelace"));
+    }
+
+    #[test]
+    fn disabled_regex_type_does_not_shadow_enabled_overlapping_ner_span() {
+        let result = detect_with_external_spans(
+            DATE_USERNAME_TEXT,
+            &config_without(EntityType::Date),
+            username_overlapping_date_spans(),
+        );
+
+        assert!(!has_span(&result, EntityType::Date, "15.01.1990"));
+        assert!(has_span(&result, EntityType::Username, "ada.15.01.1990"));
+    }
+
+    #[test]
+    fn unset_enabled_types_keeps_existing_merge_behavior() {
+        let misc = detect_with_external_spans(
+            MISC_PERSON_TEXT,
+            &default_config(),
+            misc_shadowing_person_spans(),
+        );
+        let date = detect_with_external_spans(
+            DATE_USERNAME_TEXT,
+            &default_config(),
+            username_overlapping_date_spans(),
+        );
+
+        assert!(has_span(&misc, EntityType::Misc, "Ada Lovelace today"));
+        assert!(!has_span(&misc, EntityType::Person, "Ada Lovelace"));
+        assert!(has_span(&date, EntityType::Date, "15.01.1990"));
+        assert!(!has_span(&date, EntityType::Username, "ada.15.01.1990"));
     }
 
     #[test]

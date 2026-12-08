@@ -43,6 +43,10 @@ impl EntityType {
             EntityType::Misc => "MISC",
         }
     }
+
+    const fn bit(self) -> u32 {
+        1u32 << (self as u32)
+    }
 }
 
 /// The source stage that produced this detection.
@@ -107,6 +111,9 @@ pub struct PipelineConfig {
     pub context_window: usize,
     /// Whether NER is enabled (requires model to be loaded).
     pub ner_enabled: bool,
+    /// Entity types to detect. `None` enables every type.
+    #[serde(default)]
+    pub enabled_types: Option<Vec<EntityType>>,
 }
 
 impl Default for PipelineConfig {
@@ -116,6 +123,7 @@ impl Default for PipelineConfig {
             context_boost: 0.15,
             context_window: 5,
             ner_enabled: false,
+            enabled_types: None,
         }
     }
 }
@@ -126,9 +134,22 @@ pub struct PipelineConfigOverrides {
     pub context_boost: Option<f64>,
     pub context_window: Option<usize>,
     pub ner_enabled: Option<bool>,
+    pub enabled_types: Option<Vec<EntityType>>,
 }
 
 impl PipelineConfig {
+    /// Bitmask of enabled entity types, or `None` when every type is enabled.
+    pub fn enabled_mask(&self) -> Option<u32> {
+        self.enabled_types
+            .as_ref()
+            .map(|types| types.iter().fold(0, |mask, t| mask | t.bit()))
+    }
+
+    pub fn is_entity_type_enabled(&self, entity_type: EntityType) -> bool {
+        self.enabled_mask()
+            .map_or(true, |mask| mask & entity_type.bit() != 0)
+    }
+
     pub fn from_json_or_default(config_json: &str) -> Self {
         if config_json.is_empty() {
             return Self::default();
@@ -151,6 +172,9 @@ impl PipelineConfig {
         }
         if let Some(ner_enabled) = overrides.ner_enabled {
             config.ner_enabled = ner_enabled;
+        }
+        if let Some(enabled_types) = overrides.enabled_types {
+            config.enabled_types = Some(enabled_types);
         }
         config
     }
@@ -220,5 +244,30 @@ mod tests {
             config.context_window,
             PipelineConfig::default().context_window
         );
+    }
+
+    #[test]
+    fn pipeline_config_reads_enabled_types_from_json() {
+        let config =
+            PipelineConfig::from_json_or_default(r#"{"enabled_types":["PERSON","EMAIL"]}"#);
+
+        assert_eq!(
+            config.enabled_types,
+            Some(vec![EntityType::Person, EntityType::Email])
+        );
+        assert!(config.is_entity_type_enabled(EntityType::Person));
+        assert!(config.is_entity_type_enabled(EntityType::Email));
+        assert!(!config.is_entity_type_enabled(EntityType::Date));
+        assert!(!config.is_entity_type_enabled(EntityType::Misc));
+    }
+
+    #[test]
+    fn pipeline_config_enables_all_types_by_default() {
+        let config = PipelineConfig::from_json_or_default(r#"{"ner_enabled":true}"#);
+
+        assert_eq!(config.enabled_types, None);
+        for entity_type in ALL_ENTITY_TYPES {
+            assert!(config.is_entity_type_enabled(*entity_type));
+        }
     }
 }

@@ -69,6 +69,8 @@ export interface PipelineConfig {
   context_boost: number;
   context_window: number;
   ner_enabled: boolean;
+  /** Entity types to detect. Omitted means every type is enabled. */
+  enabled_types?: EntityType[];
 }
 
 export type NerProviderMode = 'off' | 'fixture' | 'transformers';

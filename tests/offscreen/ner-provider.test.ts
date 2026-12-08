@@ -1,4 +1,5 @@
 import {
+  alignedTokensToSpans,
   applyNerThresholdPolicy,
   chunkTextForNer,
   createFixtureNerProvider,
@@ -779,6 +780,106 @@ describe('transformers NER provider', () => {
         score: 0.86,
       }),
     ]);
+  });
+
+  describe('enabled entity types', () => {
+    const text = 'Ada born 1990-01-15';
+    const output = [
+      { index: 0, entity: 'B-PERSON_NAME', score: 0.9, word: 'Ada', start: 0, end: 3 },
+      { index: 1, entity: 'B-DATE_OF_BIRTH', score: 0.9, word: '1990-01-15', start: 9, end: 19 },
+    ];
+    const ranges = [{ start: 0, end: 3 }, { start: 9, end: 19 }];
+    const onlyPerson = new Set(['PERSON'] as const);
+
+    test('alignedTokensToSpans skips disabled types before grouping', () => {
+      expect(alignedTokensToSpans(text, output, ranges, 'bardsai', onlyPerson)).toEqual([
+        expect.objectContaining({ entity_type: 'PERSON', text: 'Ada' }),
+      ]);
+      expect(alignedTokensToSpans(text, output, ranges, 'bardsai').map((s) => s.entity_type))
+        .toEqual(['PERSON', 'DATE']);
+    });
+
+    test('transformerOutputToSpans skips disabled types before grouping', () => {
+      expect(transformerOutputToSpans(text, output, 'bardsai', onlyPerson)).toEqual([
+        expect.objectContaining({ entity_type: 'PERSON', text: 'Ada' }),
+      ]);
+      expect(transformerOutputToSpans(text, output, 'bardsai').map((s) => s.entity_type))
+        .toEqual(['PERSON', 'DATE']);
+    });
+
+    test('transformerOutputToSpans advances the search cursor past disabled items', () => {
+      const repeated = 'Paris met Paris';
+      const spans = transformerOutputToSpans(
+        repeated,
+        [
+          { entity_group: 'LOCATION', score: 0.9, word: 'Paris' },
+          { entity_group: 'PERSON_NAME', score: 0.9, word: 'Paris' },
+        ],
+        'bardsai',
+        onlyPerson
+      );
+
+      expect(spans).toEqual([
+        expect.objectContaining({ entity_type: 'PERSON', text: 'Paris', start: 10, end: 15 }),
+      ]);
+    });
+
+    test('alignedTokensToSpans stitches an enabled EMAIL across a disabled domain tail', () => {
+      const email = 'Email alice@büro.de';
+      const spans = alignedTokensToSpans(
+        email,
+        [
+          { index: 0, entity: 'B-EMAIL_ADDRESS', score: 0.9, word: 'alice@' },
+          { index: 1, entity: 'B-ORGANIZATION_NAME', score: 0.9, word: 'büro.de' },
+        ],
+        [{ start: 6, end: 12 }, { start: 12, end: 19 }],
+        'bardsai',
+        new Set(['EMAIL'] as const)
+      );
+
+      expect(spans).toEqual([
+        expect.objectContaining({ entity_type: 'EMAIL', text: 'alice@büro.de' }),
+      ]);
+      expect(spans.filter((span) => span.entity_type === 'ORGANIZATION')).toEqual([]);
+    });
+
+    test('alignedTokensToSpans does not let disabled domain-tail spans block USERNAME gap closing', () => {
+      const text = 'Login alice.asthma.admin ok';
+      const spans = alignedTokensToSpans(
+        text,
+        [
+          { index: 0, entity: 'B-CONTACT_HANDLE', score: 0.9, word: 'alice' },
+          { index: 1, entity: 'B-HEALTH_DATA', score: 0.95, word: 'asthma' },
+          { index: 2, entity: 'B-CONTACT_HANDLE', score: 0.9, word: 'admin' },
+        ],
+        [{ start: 6, end: 11 }, { start: 12, end: 18 }, { start: 19, end: 24 }],
+        'bardsai',
+        new Set(['EMAIL', 'USERNAME'] as const)
+      );
+
+      expect(spans).toEqual([
+        expect.objectContaining({ entity_type: 'USERNAME', text: 'alice.asthma.admin' }),
+      ]);
+    });
+
+    test('alignedTokensToSpans repairs disabled domain-tail gaps before stitching EMAIL', () => {
+      const email = 'Email alice@büro.example.de';
+      const spans = alignedTokensToSpans(
+        email,
+        [
+          { index: 0, entity: 'B-EMAIL_ADDRESS', score: 0.9, word: 'alice@' },
+          { index: 1, entity: 'B-HEALTH_DATA', score: 0.9, word: 'büro' },
+          { index: 2, entity: 'B-HEALTH_DATA', score: 0.9, word: 'de' },
+        ],
+        [{ start: 6, end: 12 }, { start: 12, end: 16 }, { start: 25, end: 27 }],
+        'bardsai',
+        new Set(['EMAIL'] as const)
+      );
+
+      expect(spans).toEqual([
+        expect.objectContaining({ entity_type: 'EMAIL', text: 'alice@büro.example.de' }),
+      ]);
+    });
   });
 });
 
