@@ -246,6 +246,43 @@ describe('FileUploadInterceptor', () => {
       expect(held[0].files).toEqual([]);
     });
 
+    /** A drop as Chrome reports it: the folder is in `files` too, as a file with no type. */
+    function dropLikeChrome(target: Element, entries: Array<File | { folder: string }>, itemsMatch = true): void {
+      const event = new Event('drop', { bubbles: true, cancelable: true, composed: true });
+      const files = entries.map((entry) => (entry instanceof File ? entry : new File([], entry.folder)));
+      const items = entries.map((entry) => ({
+        kind: 'file',
+        webkitGetAsEntry: () =>
+          entry instanceof File ? { isDirectory: false, name: entry.name } : { isDirectory: true, name: entry.folder },
+      }));
+      Object.defineProperty(event, 'dataTransfer', {
+        value: { types: ['Files'], files, items: itemsMatch ? items : [...items, { kind: 'string' }, ...items.slice(0, 1)] },
+      });
+      target.dispatchEvent(event);
+    }
+
+    test('a dropped folder is reported as a folder and not held as a file', () => {
+      const zone = document.createElement('div');
+      document.body.append(zone);
+      const note = new File(['hi'], 'a.txt', { type: 'text/plain' });
+
+      dropLikeChrome(zone, [{ folder: 'reports' }, note]);
+
+      expect(held[0].containsDirectory).toBe(true);
+      expect(held[0].files).toEqual([note]);
+    });
+
+    test('a folder is still left out when the items and files do not line up', () => {
+      const zone = document.createElement('div');
+      document.body.append(zone);
+      const note = new File(['hi'], 'a.txt', { type: 'text/plain' });
+
+      dropLikeChrome(zone, [note, { folder: 'reports' }], false);
+
+      expect(held[0].containsDirectory).toBe(true);
+      expect(held[0].files).toEqual([note]);
+    });
+
     test('a drag that carries text and no files is left alone', () => {
       const zone = document.createElement('div');
       document.body.append(zone);

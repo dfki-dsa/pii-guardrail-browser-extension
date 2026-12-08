@@ -356,16 +356,35 @@ export class FileUploadInterceptor {
 
     // `DataTransfer` is readable only inside the handler: copy everything out
     // before anything asynchronous happens.
-    const files = transfer.files ? Array.from(transfer.files) : [];
-    let containsDirectory = false;
+    const allFiles = transfer.files ? Array.from(transfer.files) : [];
+    // Chrome lists a dropped folder in `files` too, as a file with no type.
+    // It is reported as a folder, never offered as a file of its own: left in,
+    // it could be handed to the page as an "unsupported file".
+    const directoryIndexes = new Set<number>();
+    const directoryNames = new Set<string>();
+    let fileItemCount = 0;
     try {
       for (const item of Array.from(transfer.items ?? [])) {
-        if (item.kind === 'file' && item.webkitGetAsEntry?.()?.isDirectory) containsDirectory = true;
+        if (item.kind !== 'file') continue;
+        const entry = item.webkitGetAsEntry?.();
+        if (entry?.isDirectory) {
+          directoryIndexes.add(fileItemCount);
+          directoryNames.add(entry.name);
+        }
+        fileItemCount += 1;
       }
     } catch {
       // Without entry access a folder shows up as a file of no known type,
       // which is handled as unsupported anyway.
     }
+    const containsDirectory = directoryIndexes.size > 0;
+    // The file items and `files` are the same list in the same order; when the
+    // counts disagree, a folder is recognised by its name and missing type.
+    const files = !containsDirectory
+      ? allFiles
+      : fileItemCount === allFiles.length
+        ? allFiles.filter((_, index) => !directoryIndexes.has(index))
+        : allFiles.filter((file) => !(file.type === '' && directoryNames.has(file.name)));
     if (files.length === 0 && !containsDirectory) return;
 
     event.preventDefault();
