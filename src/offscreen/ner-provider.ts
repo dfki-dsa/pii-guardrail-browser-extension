@@ -1349,7 +1349,8 @@ export function alignedTokensToSpans(
     return stitchEmailDomains(text, repaired, modelKey);
   }
 
-  const combined = [...repaired, ...disabledEmailTails].sort(
+  const repairedDisabledEmailTails = closeIntraRunGaps(text, disabledEmailTails, modelKey);
+  const combined = [...repaired, ...repairedDisabledEmailTails].sort(
     (a, b) => a.start - b.start || a.end - b.end
   );
   return stitchEmailDomains(text, combined, modelKey)

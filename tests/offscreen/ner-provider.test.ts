@@ -861,6 +861,25 @@ describe('transformers NER provider', () => {
         expect.objectContaining({ entity_type: 'USERNAME', text: 'alice.asthma.admin' }),
       ]);
     });
+
+    test('alignedTokensToSpans repairs disabled domain-tail gaps before stitching EMAIL', () => {
+      const email = 'Email alice@büro.example.de';
+      const spans = alignedTokensToSpans(
+        email,
+        [
+          { index: 0, entity: 'B-EMAIL_ADDRESS', score: 0.9, word: 'alice@' },
+          { index: 1, entity: 'B-HEALTH_DATA', score: 0.9, word: 'büro' },
+          { index: 2, entity: 'B-HEALTH_DATA', score: 0.9, word: 'de' },
+        ],
+        [{ start: 6, end: 12 }, { start: 12, end: 16 }, { start: 25, end: 27 }],
+        'bardsai',
+        new Set(['EMAIL'] as const)
+      );
+
+      expect(spans).toEqual([
+        expect.objectContaining({ entity_type: 'EMAIL', text: 'alice@büro.example.de' }),
+      ]);
+    });
   });
 });
 
