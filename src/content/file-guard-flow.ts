@@ -44,7 +44,7 @@ import type { FileReviewPreview } from '../ui/file-review-overlay/file-review-vi
 import { ScanningIndicator } from '../ui/scanning-indicator/scanning-indicator';
 
 export interface FileGuardFlowDeps {
-  interceptor: Pick<FileUploadInterceptor, 'reinject' | 'confirmAttached' | 'dispatchDragLeave'>;
+  interceptor: Pick<FileUploadInterceptor, 'reinject' | 'confirmAttached' | 'endPageDrag'>;
   getSettings: () => Settings;
   /** Persist a settings change and reflect it in what `getSettings` returns. */
   updateSettings: (patch: Partial<Settings>) => Promise<void>;
@@ -156,12 +156,15 @@ export class FileGuardFlow {
 
   /** Take over a held upload. Never rejects; a failure ends with nothing uploaded. */
   handle(held: HeldUpload): Promise<void> {
+    // The drop was kept from the page, so the page never saw the drag end and
+    // its drop zone ("Add anything") would stay drawn over the review. It is
+    // told now, once, before anything else happens to the files.
+    if (held.entry === 'drop') this.deps.interceptor.endPageDrag(held.eventTarget);
     this.queue = this.queue.then(() =>
       this.run(held).catch((error) => {
         // Reaching here is a bug in the flow itself. The files were never
         // given back, which is the safe outcome; say so rather than go quiet.
         console.error('[PG:content] File review failed:', error instanceof Error ? error.message : error);
-        this.cancelDrop(held);
         showFileNotice({
           message: 'Privacy Guardrail could not review the attached file. Nothing was uploaded.',
           theme: this.deps.getSettings().theme,
@@ -169,10 +172,6 @@ export class FileGuardFlow {
       }),
     );
     return this.queue;
-  }
-
-  private cancelDrop(held: HeldUpload): void {
-    if (held.entry === 'drop') this.deps.interceptor.dispatchDragLeave(held.eventTarget);
   }
 
   private async run(held: HeldUpload): Promise<void> {
@@ -280,7 +279,6 @@ export class FileGuardFlow {
 
       const scanned = await this.scanWithRetry(prepared, settings);
       if (scanned === 'reload') {
-        this.cancelDrop(held);
         await this.withModalTurn(() =>
           showFileFailureDialog({ kind: 'extension-reloaded', name: prepared.name, theme }),
         );
@@ -373,7 +371,6 @@ export class FileGuardFlow {
     if (approved.length > 0) {
       const settings = this.deps.getSettings();
       const vaultSaveFailed = (): void => {
-        this.cancelDrop(held);
         showFileNotice({
           message: 'Privacy Guardrail could not save its identity vault, so nothing was uploaded.',
           theme,
@@ -386,7 +383,6 @@ export class FileGuardFlow {
           baseVault = await this.deps.loadFreshVault();
         } catch (error) {
           console.error('[PG:content] vault read failed', error instanceof Error ? error.message : error);
-          this.cancelDrop(held);
           showFileNotice({
             message: 'Privacy Guardrail could not read its identity vault, so nothing was uploaded.',
             theme,
@@ -619,7 +615,6 @@ export class FileGuardFlow {
     const files = [...outcome.upload].sort((a, b) => a.order - b.order).map((entry) => entry.file);
 
     if (files.length === 0) {
-      this.cancelDrop(held);
       showFileNotice({
         message:
           outcome.notUploaded.length > 0
@@ -639,7 +634,6 @@ export class FileGuardFlow {
       // The chat the files were meant for is not the one on screen any more.
       // Nothing is attached anywhere: the input a new chat offers is not a
       // stand-in for the one the user chose.
-      this.cancelDrop(held);
       const names = listNames(files.map((file) => file.name));
       const hasCopy = outcome.sanitized.length > 0;
       showFileNotice({
@@ -661,7 +655,6 @@ export class FileGuardFlow {
       return;
     }
     if (result.status === 'failed') {
-      this.cancelDrop(held);
       const hasCopy = outcome.sanitized.length > 0;
       const choice = await this.withModalTurn(() =>
         showFileFailureDialog({

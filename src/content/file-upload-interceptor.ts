@@ -173,6 +173,16 @@ export class FileUploadInterceptor {
   private readonly assignFiles: (input: HTMLInputElement, files: readonly File[]) => boolean;
   /** Inputs emptied during `input`, whose `change` for the same selection is still to come. */
   private readonly awaitingChange = new WeakSet<HTMLInputElement>();
+  /**
+   * Where the drag now over the page entered without leaving again, as the
+   * page itself saw it. Sites draw a drop zone on `dragenter` and take it
+   * down once every enter is matched by a leave, or by the drop. A drop that
+   * is held never reaches the page, so after one these are the leaves it is
+   * still owed.
+   */
+  private enteredTargets: EventTarget[] = [];
+  /** The enters still unmatched when the last drop was held; null once repaid. */
+  private owedLeaves: EventTarget[] | null = null;
 
   constructor(options: FileUploadInterceptorOptions) {
     this.options = options;
@@ -189,6 +199,9 @@ export class FileUploadInterceptor {
     window.addEventListener('change', this.handleInputEvent, true);
     window.addEventListener('drop', this.handleDrop, true);
     window.addEventListener('paste', this.handlePaste, true);
+    window.addEventListener('dragenter', this.trackDragEnter, true);
+    window.addEventListener('dragleave', this.trackDragLeave, true);
+    window.addEventListener('dragend', this.resetDragTracking, true);
   }
 
   stop(): void {
@@ -196,7 +209,31 @@ export class FileUploadInterceptor {
     window.removeEventListener('change', this.handleInputEvent, true);
     window.removeEventListener('drop', this.handleDrop, true);
     window.removeEventListener('paste', this.handlePaste, true);
+    window.removeEventListener('dragenter', this.trackDragEnter, true);
+    window.removeEventListener('dragleave', this.trackDragLeave, true);
+    window.removeEventListener('dragend', this.resetDragTracking, true);
+    this.enteredTargets = [];
+    this.owedLeaves = null;
   }
+
+  // The leaves this guard sends itself are not counted.
+  private trackDragEnter = (event: DragEvent): void => {
+    if (isReinjecting() || !event.target) return;
+    this.enteredTargets.push(event.target);
+  };
+
+  private trackDragLeave = (event: DragEvent): void => {
+    if (isReinjecting()) return;
+    const index = this.enteredTargets.lastIndexOf(event.target as EventTarget);
+    // A leave with no enter of its own still matches one: counting sites
+    // count it.
+    if (index >= 0) this.enteredTargets.splice(index, 1);
+    else this.enteredTargets.pop();
+  };
+
+  private resetDragTracking = (): void => {
+    this.enteredTargets = [];
+  };
 
   private handleInputEvent = (event: Event): void => {
     if (isReinjecting()) return;
@@ -346,7 +383,11 @@ export class FileUploadInterceptor {
   }
 
   private handleDrop = (event: DragEvent): void => {
-    if (isReinjecting() || !this.options.isActive()) return;
+    if (isReinjecting()) return;
+    // Every drop ends the drag. Taken here whether or not this one is held.
+    const unmatched = this.enteredTargets;
+    this.enteredTargets = [];
+    if (!this.options.isActive()) return;
 
     const transfer = event.dataTransfer;
     if (!transfer) return;
@@ -389,6 +430,7 @@ export class FileUploadInterceptor {
 
     event.preventDefault();
     event.stopImmediatePropagation();
+    this.owedLeaves = unmatched;
 
     const eventTarget = composedTarget(event);
     this.options.onHeld({
@@ -534,15 +576,52 @@ export class FileUploadInterceptor {
    * Best effort: tell a drop zone the drag is over, so a site that opened an
    * overlay on `dragenter` closes it when the held drop is cancelled.
    */
-  dispatchDragLeave(target: EventTarget | null): void {
-    const element = target as Element | null;
-    if (!element || typeof element.dispatchEvent !== 'function' || !(element as Node).isConnected) return;
+  /**
+   * End the page's own drag after a drop was held. The page never saw the
+   * drop, so a drop zone it drew on `dragenter` ("Add anything" on ChatGPT)
+   * would stay drawn over the review and after it. Sites take that zone down
+   * once each enter they saw is matched by a leave, and some see several:
+   * an element removed mid-drag never sends its leave. So the page is sent
+   * exactly the leaves it is owed, one for each unmatched enter, on the
+   * element that entered — or, when that has left the page, on the element
+   * the files were dropped on. Nothing more: one leave too many would leave
+   * a counting site below zero, and its zone would not appear next time.
+   *
+   * The page does not take a drop from this guard: a drop made up by a
+   * script is ignored by ChatGPT, and one with no files could mean something
+   * to other sites.
+   */
+  endPageDrag(target: EventTarget | null): void {
+    const owed = this.owedLeaves;
+    this.owedLeaves = null;
+    if (!owed) return;
+    const fallback =
+      target && (target as Node).isConnected && typeof (target as Element).dispatchEvent === 'function'
+        ? (target as Element)
+        : document.body;
+    // Without a single tracked enter (the drag began before this guard did),
+    // one leave is the most that is surely owed.
+    const leaves = owed.length > 0 ? [...owed].reverse() : target ? [fallback] : [];
     whileReinjecting(() => {
-      try {
-        element.dispatchEvent(new Event('dragleave', { bubbles: true, composed: true }));
-      } catch {
-        // Best effort only.
+      for (const leave of leaves) {
+        const at = (leave as Node).isConnected ? (leave as Element) : fallback;
+        if (!at) continue;
+        try {
+          const init = { bubbles: true, cancelable: true, composed: true, relatedTarget: null };
+          at.dispatchEvent(
+            typeof DragEvent === 'function'
+              ? new DragEvent('dragleave', {
+                  ...init,
+                  ...(typeof DataTransfer === 'function' ? { dataTransfer: new DataTransfer() } : {}),
+                })
+              : new MouseEvent('dragleave', init),
+          );
+        } catch {
+          // Best effort only.
+        }
       }
     });
   }
+
+
 }

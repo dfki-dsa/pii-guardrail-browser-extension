@@ -61,7 +61,7 @@ interface Harness {
   entityMap: EntityMap;
   reinject: jest.Mock<ReinjectOutcome, [HeldUpload, readonly File[]]>;
   confirmAttached: jest.Mock<Promise<boolean>, [readonly string[]]>;
-  dispatchDragLeave: jest.Mock;
+  endPageDrag: jest.Mock;
   /** What storage holds. Defaults to the tab's own copy: no other tab wrote. */
   loadFreshVault: jest.Mock<Promise<IdentityVaultData>, []>;
   commitVault: jest.Mock<
@@ -83,7 +83,7 @@ function harness(settingsPatch: Partial<Settings> = {}, depsPatch: Partial<FileG
   const input = document.createElement('input');
   h.reinject = jest.fn<ReinjectOutcome, [HeldUpload, readonly File[]]>(() => ({ status: 'dispatched', input }));
   h.confirmAttached = jest.fn<Promise<boolean>, [readonly string[]]>(() => Promise.resolve(true));
-  h.dispatchDragLeave = jest.fn();
+  h.endPageDrag = jest.fn();
   h.loadFreshVault = jest.fn(async () => JSON.parse(JSON.stringify(h.vault)) as IdentityVaultData);
   h.commitVault = jest.fn<
     ReturnType<FileGuardFlowDeps['commitVault']>,
@@ -111,7 +111,7 @@ function harness(settingsPatch: Partial<Settings> = {}, depsPatch: Partial<FileG
     interceptor: {
       reinject: h.reinject,
       confirmAttached: h.confirmAttached,
-      dispatchDragLeave: h.dispatchDragLeave,
+      endPageDrag: h.endPageDrag,
     },
     getSettings: () => h.settings,
     updateSettings: h.updateSettings,
@@ -240,6 +240,30 @@ describe('FileGuardFlow', () => {
     expect(noticeText()).toContain('No personal data found in notes.txt');
   });
 
+  test('a held drop tells the page at once that the drag is over, and only once', async () => {
+    const h = harness();
+
+    const done = h.hold([makeFile('a.txt', `Call ${SENTINEL}.`)], 'drop');
+    // Before the scan or the review: the page's drop zone must not cover them.
+    expect(h.endPageDrag).toHaveBeenCalledTimes(1);
+    expect(h.endPageDrag).toHaveBeenCalledWith(document.body);
+
+    await click(REVIEW, 'pg-file-cancel-btn');
+    await done;
+
+    expect(h.endPageDrag).toHaveBeenCalledTimes(1);
+  });
+
+  test('a file chosen in the picker sends no drag events', async () => {
+    const h = harness();
+
+    const done = h.hold([makeFile('a.txt', `Call ${SENTINEL}.`)]);
+    await click(REVIEW, 'pg-file-cancel-btn');
+    await done;
+
+    expect(h.endPageDrag).not.toHaveBeenCalled();
+  });
+
   test('cancel uploads nothing, always, and saves nothing', async () => {
     // Even with a remembered "paste original" for cancelled paste scans.
     const h = harness({ cancelDetectionBehavior: 'paste-original' });
@@ -251,7 +275,7 @@ describe('FileGuardFlow', () => {
     expect(h.reinject).not.toHaveBeenCalled();
     expect(h.commitVault).not.toHaveBeenCalled();
     expect(h.vault.records).toEqual([]);
-    expect(h.dispatchDragLeave).toHaveBeenCalledWith(document.body);
+    expect(h.endPageDrag).toHaveBeenCalledWith(document.body);
     expect(noticeText()).toContain('a.txt was not uploaded.');
   });
 
@@ -412,7 +436,7 @@ describe('FileGuardFlow', () => {
       expect(h.reinject).toHaveBeenCalledTimes(1);
       expect(h.confirmAttached).not.toHaveBeenCalled();
       expect(createObjectURL).toHaveBeenCalledTimes(1);
-      expect(h.dispatchDragLeave).toHaveBeenCalledTimes(1);
+      expect(h.endPageDrag).toHaveBeenCalledTimes(1);
     });
 
     test('unconfirmed: a notice with "Save sanitized copy", and no second attempt', async () => {
@@ -674,7 +698,7 @@ describe('FileGuardFlow', () => {
         expect(h.reinject).not.toHaveBeenCalled();
         expect(h.commitEntityMap).not.toHaveBeenCalled();
         expect(h.recordTokens).not.toHaveBeenCalled();
-        expect(h.dispatchDragLeave).toHaveBeenCalledTimes(1);
+        expect(h.endPageDrag).toHaveBeenCalledTimes(1);
         expect(noticeText()).toContain('could not save its identity vault, so nothing was uploaded');
       });
 
@@ -728,7 +752,7 @@ describe('FileGuardFlow', () => {
       expect(h.reinject).toHaveBeenCalledTimes(1);
       expect(h.confirmAttached).not.toHaveBeenCalled();
       expect(h.recordTokens).not.toHaveBeenCalled();
-      expect(h.dispatchDragLeave).toHaveBeenCalledTimes(1);
+      expect(h.endPageDrag).toHaveBeenCalledTimes(1);
       expect(document.getElementById(DIALOG)).toBeNull();
       expect(noticeText()).toContain('The chat or page changed before notes.txt could be attached, so nothing was uploaded.');
       expect(noticeText()).toContain('Attach it again in the chat you meant it for.');

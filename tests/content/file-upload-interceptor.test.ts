@@ -828,16 +828,113 @@ describe('FileUploadInterceptor', () => {
     });
   });
 
-  test('dispatches a best-effort dragleave that the guard itself ignores', () => {
-    const zone = document.createElement('div');
-    document.body.append(zone);
-    const leave = jest.fn();
-    zone.addEventListener('dragleave', leave);
+  describe('ending the page’s drag after a held drop', () => {
+    const csvFile = new File(['a'], 'a.csv', { type: 'text/csv' });
 
-    interceptor.dispatchDragLeave(zone);
-    interceptor.dispatchDragLeave(null);
+    function dragEvent(type: string, target: EventTarget, files: File[] = []): void {
+      const event = new Event(type, { bubbles: true, cancelable: true, composed: true });
+      Object.defineProperty(event, 'dataTransfer', {
+        value: { types: ['Files'], files, items: files.map(() => ({ kind: 'file', webkitGetAsEntry: () => ({ isDirectory: false }) })) },
+      });
+      target.dispatchEvent(event);
+    }
 
-    expect(leave).toHaveBeenCalledTimes(1);
+    /** What a page that counts enters against leaves sees. */
+    function countingPage(): { depth: () => number; stop: () => void } {
+      let depth = 0;
+      const enter = (): void => void (depth += 1);
+      const leave = (): void => void (depth -= 1);
+      document.addEventListener('dragenter', enter);
+      document.addEventListener('dragleave', leave);
+      return {
+        depth: () => depth,
+        stop: () => {
+          document.removeEventListener('dragenter', enter);
+          document.removeEventListener('dragleave', leave);
+        },
+      };
+    }
+
+    test('the page is sent exactly the leaves it is owed, even for an element removed mid-drag', () => {
+      const page = countingPage();
+      const zone = document.createElement('div');
+      const vanishing = document.createElement('div');
+      const overlay = document.createElement('div');
+      document.body.append(zone, vanishing, overlay);
+
+      dragEvent('dragenter', zone);
+      dragEvent('dragenter', vanishing);
+      dragEvent('dragleave', zone);
+      vanishing.remove(); // its leave never comes
+      dragEvent('dragenter', overlay);
+      dragEvent('drop', overlay, [csvFile]);
+
+      expect(held).toHaveLength(1);
+      expect(page.depth()).toBe(2);
+
+      interceptor.endPageDrag(held[0].eventTarget);
+
+      expect(page.depth()).toBe(0);
+      // Asked again, nothing more is owed.
+      interceptor.endPageDrag(held[0].eventTarget);
+      expect(page.depth()).toBe(0);
+      page.stop();
+    });
+
+    test('a drop that is not held clears the count, and the next drag starts from zero', () => {
+      const page = countingPage();
+      const zone = document.createElement('div');
+      document.body.append(zone);
+
+      dragEvent('dragenter', zone);
+      dragEvent('drop', zone, []); // text-less, file-less: left to the page
+      dragEvent('dragenter', zone);
+      dragEvent('drop', zone, [csvFile]);
+      interceptor.endPageDrag(held[0].eventTarget);
+
+      expect(page.depth()).toBe(1); // the first drag was the page's own to end
+      page.stop();
+    });
+
+    test('with no tracked enter (the drag began before the guard), one leave on the drop target', () => {
+      const zone = document.createElement('div');
+      document.body.append(zone);
+      const onZone = jest.fn();
+      zone.addEventListener('dragleave', onZone);
+
+      dragEvent('drop', zone, [csvFile]);
+      interceptor.endPageDrag(held[0].eventTarget);
+      interceptor.endPageDrag(held[0].eventTarget);
+
+      expect(onZone).toHaveBeenCalledTimes(1);
+    });
+
+    test('nothing is sent when no drop was held', () => {
+      const zone = document.createElement('div');
+      document.body.append(zone);
+      const onZone = jest.fn();
+      zone.addEventListener('dragleave', onZone);
+
+      interceptor.endPageDrag(zone);
+
+      expect(onZone).not.toHaveBeenCalled();
+    });
+
+    test('the leaves are not themselves counted as part of a drag', () => {
+      const page = countingPage();
+      const zone = document.createElement('div');
+      document.body.append(zone);
+
+      dragEvent('dragenter', zone);
+      dragEvent('drop', zone, [csvFile]);
+      interceptor.endPageDrag(held[0].eventTarget);
+      dragEvent('dragenter', zone);
+      dragEvent('drop', zone, [csvFile]);
+      interceptor.endPageDrag(held[1].eventTarget);
+
+      expect(page.depth()).toBe(0);
+      page.stop();
+    });
   });
 });
 

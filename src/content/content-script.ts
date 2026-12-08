@@ -1333,7 +1333,7 @@ const fileGuardFlow: FileGuardFlow = new FileGuardFlow({
   interceptor: {
     reinject: (held, files) => fileUploadInterceptor.reinject(held, files),
     confirmAttached: (names) => fileUploadInterceptor.confirmAttached(names),
-    dispatchDragLeave: (target) => fileUploadInterceptor.dispatchDragLeave(target),
+    endPageDrag: (target) => fileUploadInterceptor.endPageDrag(target),
   },
   getSettings: () => settings,
   updateSettings: async (patch) => {
