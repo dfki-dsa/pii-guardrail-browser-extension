@@ -480,3 +480,45 @@ describe('a paste review on its own', () => {
     expect(first.onConfirm).not.toHaveBeenCalled();
   });
 });
+
+describe('a dialog the page takes away', () => {
+  test('a file review removed by the page is answered as cancel, so nothing waits on it', async () => {
+    const file = openFileReview();
+
+    document.getElementById(FILE_REVIEW)!.remove();
+    await flush();
+
+    expect(file.settled()).toBe(true);
+    await expect(file.decision).resolves.toEqual({ action: 'cancel' });
+  });
+
+  test('a file review survives when the page re-renders other parts of the body', async () => {
+    const file = openFileReview();
+
+    const node = document.createElement('div');
+    document.body.append(node);
+    node.remove();
+    await flush();
+
+    expect(file.settled()).toBe(false);
+    press(document, 'Escape');
+    await expect(file.decision).resolves.toEqual({ action: 'cancel' });
+  });
+
+  test('a file question removed by the page is answered as cancel', async () => {
+    const answer = showUnsupportedFileDialog({ names: ['a.pdf'], kind: 'document', reason: 'x', theme: 'dark' });
+
+    document.getElementById(DIALOG)!.remove();
+
+    await expect(answer).resolves.toEqual({ decision: 'cancel', remember: false });
+  });
+
+  test('a page that replaces the whole body still releases the file review', async () => {
+    const file = openFileReview();
+
+    document.documentElement.replaceChild(document.createElement('body'), document.body);
+    await flush();
+
+    await expect(file.decision).resolves.toEqual({ action: 'cancel' });
+  });
+});

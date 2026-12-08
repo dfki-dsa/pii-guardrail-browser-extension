@@ -8,7 +8,7 @@
  */
 
 import type { ThemeSetting } from '../../shared/message-types';
-import { isCoveredByLaterModal } from '../shared/modal-stack';
+import { isCoveredByLaterModal, onRemovedFromPage } from '../shared/modal-stack';
 
 const STYLES = `
   :host { all: initial; }
@@ -155,7 +155,11 @@ function showDialog<T extends string>(spec: DialogSpec<T>): Promise<DialogAnswer
 
   return new Promise((resolve) => {
     const dismiss = (): void => finish(null);
+    let settled = false;
     const finish = (action: T | null): void => {
+      if (settled) return;
+      settled = true;
+      stopWatchingRemoval();
       if (dismissOpenDialog === dismiss) dismissOpenDialog = null;
       document.removeEventListener('keydown', onKeyDown, true);
       const checked = action !== null && checkbox?.checked === true;
@@ -187,6 +191,9 @@ function showDialog<T extends string>(spec: DialogSpec<T>): Promise<DialogAnswer
       if (event.target === backdrop) finish(null);
     });
     document.addEventListener('keydown', onKeyDown, true);
+    // Taken off the page by the page: answered as a dismissal, so the turn and
+    // the uploads queued behind it move on.
+    const stopWatchingRemoval = onRemovedFromPage(host, dismiss);
     dismissOpenDialog = dismiss;
     // Focus the safe choice: the action that uploads nothing.
     (buttons.find((button) => button.dataset.action === 'cancel') ?? buttons[0])?.focus();

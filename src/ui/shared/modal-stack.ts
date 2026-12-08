@@ -25,6 +25,28 @@ export const MODAL_HOSTS = [
  * A host that is not in the document is not covered by anything; whether it
  * should act at all is its own question.
  */
+/**
+ * Call `onRemoved` once if the page takes `host` out of the document — a site
+ * that re-renders its body, or a script that clears nodes it does not know.
+ * A dialog removed that way can never be answered, and one left waiting holds
+ * the modal turn, and every upload and paste review queued behind it, for good.
+ *
+ * Only the document element and the body are watched, not the whole tree:
+ * the extension's hosts are children of the body, so their removal is a
+ * change to one of the two. Returns the function that stops watching; call it
+ * before removing the host yourself.
+ */
+export function onRemovedFromPage(host: Element, onRemoved: () => void): () => void {
+  const observer = new MutationObserver(() => {
+    if (host.isConnected) return;
+    observer.disconnect();
+    onRemoved();
+  });
+  observer.observe(document.documentElement, { childList: true });
+  if (document.body) observer.observe(document.body, { childList: true });
+  return () => observer.disconnect();
+}
+
 export function isCoveredByLaterModal(host: Element): boolean {
   if (!host.isConnected) return false;
   for (const other of Array.from(document.querySelectorAll(MODAL_HOSTS))) {

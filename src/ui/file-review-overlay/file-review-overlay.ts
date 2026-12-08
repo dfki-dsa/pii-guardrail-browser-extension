@@ -9,7 +9,7 @@
  */
 
 import type { SegmentSpan } from '../../shared/file-formats/types';
-import { isCoveredByLaterModal } from '../shared/modal-stack';
+import { isCoveredByLaterModal, onRemovedFromPage } from '../shared/modal-stack';
 import {
   FILE_REVIEW_STYLES,
   mountFileReview,
@@ -49,6 +49,7 @@ export class FileReviewOverlay {
   private host: HTMLDivElement | null = null;
   private view: FileReviewHandle | null = null;
   private keydown: ((event: KeyboardEvent) => void) | null = null;
+  private stopWatchingRemoval: (() => void) | null = null;
   /** What had focus before the review opened, to give it back on close. */
   private previousActive: Element | null = null;
 
@@ -121,6 +122,8 @@ export class FileReviewOverlay {
       });
 
       document.body.appendChild(host);
+      // Taken off the page by the page: nothing uploads, and the turn is given back.
+      this.stopWatchingRemoval = onRemovedFromPage(host, () => finish({ action: 'cancel' }));
       // Focus moves into the review, onto the action that uploads nothing,
       // so the keyboard is not left driving whatever was focused underneath.
       const initial = panel.querySelector<HTMLElement>('#pg-file-cancel-btn') ?? panel;
@@ -130,6 +133,8 @@ export class FileReviewOverlay {
 
   /** Remove the overlay. Idempotent. */
   destroy(): void {
+    this.stopWatchingRemoval?.();
+    this.stopWatchingRemoval = null;
     if (this.keydown) {
       document.removeEventListener('keydown', this.keydown, true);
       this.keydown = null;
