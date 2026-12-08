@@ -395,7 +395,14 @@ function isVaultData(value: unknown): value is IdentityVaultData {
 /**
  * Ask the service worker to do the compare-and-write. It is the one context
  * every tab shares, so its queue is the only one that orders writes from
- * different tabs. Null when nothing answered in the expected shape.
+ * different tabs.
+ *
+ * Null only when there is no worker to ask: no runtime, or no listener that
+ * answers at all (unit tests). A worker that was asked and failed — an error
+ * reply, a dropped message, a reply of the wrong shape — is an error. The
+ * write may or may not have happened, and a check made here instead would sit
+ * outside the worker's queue, where two tabs can interleave and one erase
+ * what the other just saved.
  */
 async function commitThroughServiceWorker(
   expectedFingerprint: string,
@@ -411,14 +418,21 @@ async function commitThroughServiceWorker(
   try {
     response = (await chrome.runtime.sendMessage(request)) as CommitIdentityVaultResponse | undefined;
   } catch (error) {
-    // An extension reloaded under the page cannot write to storage either.
+    // Includes an extension reloaded under the page, which cannot write to
+    // storage either.
     if (isStaleContextError(error)) throw error;
-    return null;
+    throw new Error(`Vault commit failed: ${error instanceof Error ? error.message : String(error)}`);
   }
 
-  if (response?.type !== 'COMMIT_IDENTITY_VAULT_RESULT' || !response.payload) return null;
+  if (response === undefined) return null;
+  if (response?.type !== 'COMMIT_IDENTITY_VAULT_RESULT' || !response.payload) {
+    const reason = (response as { error?: unknown } | null)?.error;
+    throw new Error(`Vault commit failed: ${typeof reason === 'string' ? reason : 'unexpected reply'}`);
+  }
   if (response.payload.committed) return { committed: true };
-  if (!isVaultData(response.payload.currentVault)) return null;
+  if (!isVaultData(response.payload.currentVault)) {
+    throw new Error('Vault commit failed: refusal without the stored vault');
+  }
   return { committed: false, currentVault: response.payload.currentVault };
 }
 
@@ -529,6 +543,12 @@ function placeholderIssue(record: IdentityRecord): { type: EntityType; index: nu
  *   token, because it is stored and other tabs may already resolve it. The
  *   pasting tab still resolves its own text through its session ledger, and
  *   its next paste of that identity uses the new token.
+ *
+ * And one identity is one record whatever its token: when `current` already
+ * has the identity (same type and normalized text) under another token, the
+ * paste's use is counted on that record and no second one is added. As with a
+ * renumbered token, the pasting tab resolves what it pasted through its
+ * session ledger, and its next paste of that identity uses the stored token.
  */
 export function mergeVaultChanges(
   base: IdentityVaultData,
@@ -560,16 +580,23 @@ export function mergeVaultChanges(
     holders.get(record.placeholder) ?? (record.syntheticValue ? holders.get(record.syntheticValue) : undefined);
   merged.records.forEach(claim);
 
+  /** Each identity in `merged`, to its record. */
+  const identityKey = (record: IdentityRecord): string => `${record.entityType}\u0000${record.normalizedKey}`;
+  const byIdentity = new Map<string, IdentityRecord>();
+  for (const record of merged.records) {
+    if (!byIdentity.has(identityKey(record))) byIdentity.set(identityKey(record), record);
+  }
+
   for (const record of mine.records) {
     const before = baseById.get(record.id);
     const existing = mergedById.get(record.id);
     if (!before) {
       if (existing) continue;
       const added = { ...record };
-      const holder = holderOf(added);
-      if (holder && holder.entityType === added.entityType && holder.normalizedKey === added.normalizedKey) {
-        holder.usageCount += added.usageCount;
-        if (added.lastSeenAt > holder.lastSeenAt) holder.lastSeenAt = added.lastSeenAt;
+      const same = byIdentity.get(identityKey(added));
+      if (same) {
+        same.usageCount += added.usageCount;
+        if (added.lastSeenAt > same.lastSeenAt) same.lastSeenAt = added.lastSeenAt;
         continue;
       }
       while (holderOf(added)) {
@@ -579,6 +606,7 @@ export function mergeVaultChanges(
       }
       merged.records.push(added);
       mergedById.set(added.id, added);
+      byIdentity.set(identityKey(added), added);
       claim(added);
       continue;
     }

@@ -228,12 +228,24 @@ describe('commitIdentityVaultIfUnchanged', () => {
     });
 
     test.each<[string, () => void]>([
-      ['answers nothing', () => sendMessage.mockResolvedValue(undefined)],
-      ['answers something else', () => sendMessage.mockResolvedValue({ error: 'Unknown message type' })],
+      ['answers with an error', () => sendMessage.mockResolvedValue({ error: 'storage write failed' })],
       ['cannot be reached', () => sendMessage.mockRejectedValue(new Error('Could not establish connection. Receiving end does not exist.'))],
+      ['drops the message', () => sendMessage.mockRejectedValue(new Error('The message port closed before a response was received.'))],
       ['refuses without saying what it found', () => sendMessage.mockResolvedValue({ type: 'COMMIT_IDENTITY_VAULT_RESULT', payload: { committed: false } })],
-    ])('a worker that %s: the check is made here instead', async (_what, arrange) => {
+    ])('a worker that %s: the commit fails, and nothing is written here instead', async (_what, arrange) => {
       arrange();
+      otherTabWrites(vaultWith('other.tab@example.com'));
+      (chrome.storage.local.set as jest.Mock).mockClear();
+
+      await expect(
+        commitIdentityVaultIfUnchanged(vaultWith('mine@example.com'), emptyVaultData()),
+      ).rejects.toThrow('Vault commit failed');
+      expect(chrome.storage.local.set).not.toHaveBeenCalled();
+      expect(pairs(stored())).toEqual([['[EMAIL_1]', 'other.tab@example.com']]);
+    });
+
+    test('with no worker to answer at all, the check is made here instead', async () => {
+      sendMessage.mockResolvedValue(undefined);
       otherTabWrites(vaultWith('other.tab@example.com'));
 
       // Still a check, not a blind write.
@@ -376,6 +388,27 @@ describe('mergeVaultChanges', () => {
       ['[EMAIL_2]', 'mine@example.com'],
     ]);
     expect(merged.counters).toEqual({ EMAIL: 2, PERSON: 1 });
+  });
+
+  test('one identity stays one record when the two tabs gave it different tokens', () => {
+    const base = emptyVaultData();
+    const current = cloneVaultData(base);
+    upsertEntity(current, span('Jane', 'PERSON'), 2000);
+    const mine = cloneVaultData(base);
+    upsertEntity(mine, span('Bob', 'PERSON'), 3000);
+    upsertEntity(mine, span('Jane', 'PERSON'), 3000);
+
+    const merged = mergeVaultChanges(base, mine, current);
+
+    const janes = merged.records.filter((record) => record.normalizedKey === 'jane');
+    expect(janes).toHaveLength(1);
+    expect(janes[0].placeholder).toBe('[PERSON_1]');
+    expect(janes[0].usageCount).toBe(2);
+    expect(janes[0].lastSeenAt).toBe(3000);
+    expect(pairs(merged)).toEqual([
+      ['[PERSON_1]', 'Jane'],
+      ['[PERSON_3]', 'Bob'],
+    ]);
   });
 
   test('does not change the vaults it is given', () => {
