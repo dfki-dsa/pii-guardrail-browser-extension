@@ -10,6 +10,7 @@
 
 import { derived, get, writable, type Readable, type Writable } from 'svelte/store';
 import type { EntityType, FeedbackEntry, PiiSpan } from '../../shared/message-types';
+import { mergeOverlappingSpans } from '../../shared/anonymizer';
 import { defaultApprovals, reviewGroupKey } from '../../shared/review-defaults';
 import {
   byteOffsetToStringIndex,
@@ -58,6 +59,13 @@ export interface DismissMenuState {
   anchorRect: { top: number; right: number; bottom: number; left: number };
 }
 
+/** A selection in the original text, as UTF-16 offsets. */
+export interface SelectedSnippet {
+  text: string;
+  start: number;
+  end: number;
+}
+
 export type ThresholdResolver = (span: PiiSpan) => number;
 
 /**
@@ -80,6 +88,8 @@ export class OverlayModel {
   manualSpans: Writable<PiiSpan[]>;
   confidenceThreshold: Writable<number>;
   selectedSnippet: Writable<string | null>;
+  /** Where the current snippet sits in the original text, when known. */
+  selectedRange: { start: number; end: number } | null = null;
   dismissMenu: Writable<DismissMenuState | null>;
 
   totalCount: Readable<number>;
@@ -157,12 +167,13 @@ export class OverlayModel {
     this.totalCount = derived(
       [this.spanStates, this.manualSpans],
       ([states, manuals]) =>
-        states.filter((_, i) => this.isListed(i)).length + manuals.length,
+        states.filter((_, i) => this.isListed(i, states, manuals)).length + manuals.length,
     );
     this.enabledCount = derived(
       [this.spanStates, this.manualSpans],
       ([states, manuals]) =>
-        states.filter((s, i) => s.enabled && this.isListed(i)).length + manuals.length,
+        states.filter((s, i) => s.enabled && this.isListed(i, states, manuals)).length +
+        manuals.length,
     );
     this.highlightedHtml = derived(
       [this.spanStates, this.manualSpans],
@@ -177,17 +188,17 @@ export class OverlayModel {
         return buildPreview(this.originalText, states, manuals, resolver);
       },
     );
-    this.mainIndices = derived(this.spanStates, (states) => {
+    this.mainIndices = derived([this.spanStates, this.manualSpans], ([states, manuals]) => {
       const out: number[] = [];
       for (let i = 0; i < states.length; i++) {
-        if (!states[i].span.inCodeBlock && this.isListed(i)) out.push(i);
+        if (!states[i].span.inCodeBlock && this.isListed(i, states, manuals)) out.push(i);
       }
       return out;
     });
-    this.codeBlockIndices = derived(this.spanStates, (states) => {
+    this.codeBlockIndices = derived([this.spanStates, this.manualSpans], ([states, manuals]) => {
       const out: number[] = [];
       for (let i = 0; i < states.length; i++) {
-        if (states[i].span.inCodeBlock && this.isListed(i)) out.push(i);
+        if (states[i].span.inCodeBlock && this.isListed(i, states, manuals)) out.push(i);
       }
       return out;
     });
@@ -230,9 +241,14 @@ export class OverlayModel {
     return Math.max(...members.map((i) => states[i]?.span.score ?? 0));
   }
 
-  /** True for the one index of each group of identical values that is listed. */
-  private isListed(index: number): boolean {
-    return this.groups[index][0] === index;
+  /**
+   * True for the one index of each group of identical values that is listed:
+   * the first occurrence not fully covered by a hand-marked span. A group
+   * whose every occurrence is covered is not listed until a mark is removed.
+   */
+  private isListed(index: number, states: SpanState[], manuals: PiiSpan[]): boolean {
+    const members = this.groups[index];
+    return members.find((i) => !isCoveredByManual(states[i].span, manuals)) === index;
   }
 
   toggle(index: number, enabled: boolean): void {
@@ -320,19 +336,43 @@ export class OverlayModel {
     this.manualSpans.update((spans) => spans.filter((_, i) => i !== index));
   }
 
-  addManual(text: string, entityType: EntityType): boolean {
-    const startIdx = this.originalText.indexOf(text);
-    if (startIdx === -1) return false;
+  /**
+   * Mark `text` by hand. `range` (UTF-16 offsets into the original text)
+   * pins the exact occurrence the user selected; without it, or if it does
+   * not match `text`, the first occurrence is used. Earlier hand-marked spans
+   * it fully covers give way to it; detected occurrences it fully covers are
+   * hidden while it exists, without changing their own state. Spans that only
+   * partly overlap it are kept, and are merged with it when replacing.
+   */
+  addManual(
+    text: string,
+    entityType: EntityType,
+    range?: { start: number; end: number },
+  ): boolean {
+    let startIdx: number;
+    let endIdx: number;
+    if (range && this.originalText.slice(range.start, range.end) === text) {
+      startIdx = range.start;
+      endIdx = range.end;
+    } else {
+      startIdx = this.originalText.indexOf(text);
+      if (startIdx === -1) return false;
+      endIdx = startIdx + text.length;
+    }
     const start = stringIndexToByteOffset(this.originalText, startIdx);
+    const end = stringIndexToByteOffset(this.originalText, endIdx);
     const span: PiiSpan = {
       start,
-      end: start + stringIndexToByteOffset(text, text.length),
+      end,
       entity_type: entityType,
       score: 1.0,
       text,
       source: 'manual',
     };
-    this.manualSpans.update((spans) => [...spans, span]);
+    this.manualSpans.update((spans) => [
+      ...spans.filter((m) => !covers(span, m)),
+      span,
+    ]);
     this.callbacks.onFeedback({
       text,
       detectedType: null,
@@ -340,12 +380,18 @@ export class OverlayModel {
       context: this.extractContext(span.start, span.end),
       timestamp: Date.now(),
     });
-    this.selectedSnippet.set(null);
+    this.setSelectedSnippet(null);
     return true;
   }
 
-  setSelectedSnippet(text: string | null): void {
-    this.selectedSnippet.set(text);
+  setSelectedSnippet(snippet: string | SelectedSnippet | null): void {
+    if (snippet !== null && typeof snippet === 'object') {
+      this.selectedRange = { start: snippet.start, end: snippet.end };
+      this.selectedSnippet.set(snippet.text);
+    } else {
+      this.selectedRange = null;
+      this.selectedSnippet.set(snippet);
+    }
   }
 
   setThreshold(value: number): void {
@@ -366,10 +412,7 @@ export class OverlayModel {
     this.destroyed = true;
     const states = get(this.spanStates);
     const manuals = get(this.manualSpans);
-    const approved = states
-      .filter((s) => s.enabled)
-      .map((s) => ({ ...s.span, entity_type: s.entityType }));
-    const all = [...approved, ...manuals];
+    const all = [...approvedDetections(states, manuals), ...manuals];
     this.callbacks.onConfirm(all);
     return all;
   }
@@ -444,14 +487,19 @@ function buildHighlightedHtml(
     | { kind: 'manual'; span: PiiSpan };
   const markers: Marker[] = [];
   states.forEach((state, index) => {
-    if (state.span.inCodeBlock) return;
+    if (state.span.inCodeBlock || isCoveredByManual(state.span, manuals)) return;
     markers.push({ kind: 'detected', index, state });
   });
   manuals.forEach((span) => markers.push({ kind: 'manual', span }));
+  const spanOf = (m: Marker) => (m.kind === 'detected' ? m.state.span : m.span);
   markers.sort((a, b) => {
-    const sa = a.kind === 'detected' ? a.state.span.start : a.span.start;
-    const sb = b.kind === 'detected' ? b.state.span.start : b.span.start;
-    return sa - sb;
+    const sa = spanOf(a);
+    const sb = spanOf(b);
+    return (
+      sa.start - sb.start ||
+      Number(b.kind === 'manual') - Number(a.kind === 'manual') ||
+      (sb.end - sb.start) - (sa.end - sa.start)
+    );
   });
 
   let result = '';
@@ -485,17 +533,17 @@ function buildPreview(
   manuals: PiiSpan[],
   resolver: PreviewResolver | null,
 ): string {
-  const enabled = states
-    .filter((s) => s.enabled)
-    .map((s) => ({ ...s.span, entity_type: s.entityType }));
-  const all = [...enabled, ...manuals].sort((a, b) => a.start - b.start);
+  // Same overlap handling as the real anonymiser, so the preview matches it.
+  const all = mergeOverlappingSpans(originalText, [
+    ...approvedDetections(states, manuals),
+    ...manuals,
+  ]);
   const counters: Record<string, number> = {};
   let result = '';
   let cursor = 0;
   for (const span of all) {
     const start = byteOffsetToStringIndex(originalText, span.start);
     const end = byteOffsetToStringIndex(originalText, span.end);
-    if (start < cursor) continue;
     result += escapeHtml(originalText.slice(cursor, start));
     counters[span.entity_type] = (counters[span.entity_type] || 0) + 1;
     const token = resolver
@@ -509,6 +557,21 @@ function buildPreview(
   }
   result += escapeHtml(originalText.slice(cursor));
   return result;
+}
+
+/** Ticked detections not hidden by a hand-marked span, with their chosen type. */
+function approvedDetections(states: SpanState[], manuals: PiiSpan[]): PiiSpan[] {
+  return states
+    .filter((s) => s.enabled && !isCoveredByManual(s.span, manuals))
+    .map((s) => ({ ...s.span, entity_type: s.entityType }));
+}
+
+function covers(outer: PiiSpan, inner: PiiSpan): boolean {
+  return outer.start <= inner.start && outer.end >= inner.end;
+}
+
+function isCoveredByManual(span: PiiSpan, manuals: PiiSpan[]): boolean {
+  return manuals.some((m) => covers(m, span));
 }
 
 function escapeHtml(text: string): string {

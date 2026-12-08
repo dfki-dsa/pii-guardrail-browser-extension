@@ -8,6 +8,7 @@ import type { PiiSpan } from '../../src/shared/message-types';
 (global as unknown as { TextDecoder: typeof TextDecoder }).TextDecoder = TextDecoder;
 
 const { OverlayModel } = require('../../src/ui/overlay/overlay-model') as typeof import('../../src/ui/overlay/overlay-model');
+const { anonymize } = require('../../src/shared/anonymizer') as typeof import('../../src/shared/anonymizer');
 
 const TEXT = 'Ada wrote to bob@example.com from Kiel';
 
@@ -225,11 +226,143 @@ describe('review pop-up: a value that appears more than once', () => {
     expect(get(m.mainIndices)).toEqual([0, 1]);
   });
 
+  it('marks the occurrence the user selected, not the first one', () => {
+    const { m, cb } = repeatedModel();
+    // Selection of the second "Ada" (UTF-16 offsets 8..11).
+    expect(m.addManual('Ada', 'PERSON', { start: 8, end: 11 })).toBe(true);
+    expect(get(m.manualSpans)).toEqual([
+      expect.objectContaining({ start: 8, end: 11, text: 'Ada', source: 'manual' }),
+    ]);
+    // The covered occurrence keeps its own state; the mark hides it.
+    expect(get(m.spanStates).map((s) => s.enabled)).toEqual([true, true, true, true]);
+    m.confirm();
+    expect(cb.onConfirm.mock.calls[0][0].map((s: PiiSpan) => s.start)).toEqual([0, 18, 27, 8]);
+  });
+
+  it('falls back to the first occurrence when the range does not match the text', () => {
+    const { m } = repeatedModel();
+    expect(m.addManual('Ada', 'PERSON', { start: 4, end: 7 })).toBe(true);
+    expect(get(m.manualSpans)[0]).toEqual(expect.objectContaining({ start: 0, end: 3 }));
+  });
+
   it('unticks the whole group only when the slider passes every occurrence', () => {
     const { m } = repeatedModel();
     m.setThreshold(0.95);
     expect(get(m.spanStates).map((s) => s.enabled)).toEqual([true, true, true, false]);
     m.setThreshold(1);
     expect(get(m.spanStates).map((s) => s.enabled)).toEqual([false, false, false, false]);
+  });
+});
+
+describe('review pop-up: marking by hand over a detected value', () => {
+  it('replaces a partial detection with the hand-marked span', () => {
+    const text = 'Meet Dr. John Smith';
+    const detected: PiiSpan[] = [
+      { start: 9, end: 13, entity_type: 'PERSON', score: 0.9, text: 'John', source: 'ner' },
+    ];
+    const cb = callbacks();
+    const m = new OverlayModel(text, detected, cb, 0.5);
+
+    expect(m.addManual('Dr. John Smith', 'PERSON')).toBe(true);
+
+    expect(get(m.spanStates)[0]).toEqual(
+      expect.objectContaining({ enabled: true, manualOverride: false }),
+    );
+    expect(get(m.mainIndices)).toEqual([]);
+    expect(get(m.previewText)).toContain('[PERSON_1]');
+    expect(get(m.previewText)).not.toContain('[PERSON_2]');
+    expect(get(m.previewText)).not.toContain('Smith');
+    m.confirm();
+    expect(cb.onConfirm.mock.calls[0][0].map((s: PiiSpan) => s.text)).toEqual(['Dr. John Smith']);
+  });
+
+  it('hides only the occurrence it covers', () => {
+    const text = 'Dr. John met John';
+    const detected: PiiSpan[] = [
+      { start: 4, end: 8, entity_type: 'PERSON', score: 0.9, text: 'John', source: 'ner' },
+      { start: 13, end: 17, entity_type: 'PERSON', score: 0.9, text: 'John', source: 'ner' },
+    ];
+    const cb = callbacks();
+    const m = new OverlayModel(text, detected, cb, 0.5);
+
+    m.addManual('Dr. John', 'PERSON', { start: 0, end: 8 });
+
+    expect(get(m.spanStates).map((s) => s.enabled)).toEqual([true, true]);
+    // The group is still listed, through the occurrence that is not covered.
+    expect(get(m.mainIndices)).toEqual([1]);
+    expect(get(m.totalCount)).toBe(2);
+    expect(get(m.enabledCount)).toBe(2);
+    m.confirm();
+    expect(cb.onConfirm.mock.calls[0][0].map((s: PiiSpan) => s.text)).toEqual(['John', 'Dr. John']);
+  });
+
+  it('replaces an earlier hand-marked span it covers', () => {
+    const { model: m } = model();
+    m.addManual('wrote', 'MISC');
+    m.addManual('wrote to', 'MISC');
+    expect(get(m.manualSpans).map((s) => s.text)).toEqual(['wrote to']);
+  });
+
+  it('keeps an earlier hand-marked span it only partly overlaps', () => {
+    const { model: m } = model();
+    m.addManual('Ada wrote', 'MISC');
+    m.addManual('wrote to', 'MISC');
+    expect(get(m.manualSpans).map((s) => s.text)).toEqual(['Ada wrote', 'wrote to']);
+    expect(get(m.previewText)).not.toMatch(/Ada|wrote| to /);
+  });
+
+  it('restores a covered detection when the mark is removed', () => {
+    const { cb, model: m } = model();
+    m.addManual('Ada', 'PERSON');
+    expect(get(m.mainIndices)).toEqual([1, 2]);
+
+    m.removeManual(0);
+
+    expect(get(m.spanStates)[0]).toEqual(
+      expect.objectContaining({ enabled: true, manualOverride: false }),
+    );
+    expect(get(m.mainIndices)).toEqual([0, 1, 2]);
+    expect(get(m.enabledCount)).toBe(2);
+    expect(get(m.previewText)).toContain('[PERSON_1]');
+    expect(get(m.previewText)).not.toContain('Ada');
+    expect(m.hasChanges()).toBe(false);
+    m.confirm();
+    expect(cb.onConfirm.mock.calls[0][0].map((s: PiiSpan) => s.text)).toEqual([
+      'Ada',
+      'bob@example.com',
+    ]);
+  });
+
+  it('protects the whole union when a mark crosses a detection', () => {
+    const text = 'John Smith Jones';
+    const detected: PiiSpan[] = [
+      { start: 0, end: 10, entity_type: 'PERSON', score: 0.9, text: 'John Smith', source: 'ner' },
+    ];
+    const cb = callbacks();
+    const m = new OverlayModel(text, detected, cb, 0.5);
+
+    m.addManual('Smith Jones', 'PERSON', { start: 5, end: 16 });
+
+    expect(get(m.spanStates)[0].enabled).toBe(true);
+    expect(get(m.mainIndices)).toEqual([0]);
+    expect(get(m.previewText)).toContain('[PERSON_1]');
+    expect(get(m.previewText)).not.toMatch(/John|Smith|Jones/);
+    const approved = m.confirm();
+    expect(approved.map((s) => s.text)).toEqual(['John Smith', 'Smith Jones']);
+    expect(anonymize(text, approved).text).toBe('[PERSON_1]');
+  });
+
+  it('applies the chosen type when a mark sits inside a larger detection', () => {
+    const text = 'Meet Dr. John Smith';
+    const detected: PiiSpan[] = [
+      { start: 5, end: 19, entity_type: 'PERSON', score: 0.9, text: 'Dr. John Smith', source: 'ner' },
+    ];
+    const m = new OverlayModel(text, detected, callbacks(), 0.5);
+
+    expect(m.addManual('John', 'ORGANIZATION', { start: 9, end: 13 })).toBe(true);
+
+    expect(get(m.previewText)).toContain('[ORGANIZATION_1]');
+    expect(get(m.previewText)).not.toMatch(/Dr\. |John| Smith/);
+    expect(anonymize(text, m.confirm()).text).toBe('Meet [ORGANIZATION_1]');
   });
 });

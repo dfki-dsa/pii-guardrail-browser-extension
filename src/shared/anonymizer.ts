@@ -1,6 +1,6 @@
 import type { PiiSpan } from './message-types';
 import { EntityMap } from './entity-map';
-import { byteOffsetToStringIndex } from './text-offsets';
+import { byteOffsetToStringIndex, sliceTextByByteOffsets } from './text-offsets';
 import {
   type IdentityVaultData,
   type IdentityRecord,
@@ -28,6 +28,48 @@ export interface VaultAnonymizeResult extends AnonymizeResult {
 }
 
 /**
+ * Sorts spans by start and resolves overlaps so the slicing cursor never
+ * moves backwards. A span inside an earlier one is dropped, except that a
+ * manual span inside a detected one passes its type on to it; a span that
+ * crosses past the end of an earlier one is merged into it, so every byte
+ * covered by any span stays covered. On equal starts a manual span wins over
+ * a detected one, then the longer span wins; a merge keeps the manual type.
+ */
+export function mergeOverlappingSpans(originalText: string, spans: PiiSpan[]): PiiSpan[] {
+  const sorted = [...spans].sort(
+    (a, b) =>
+      a.start - b.start ||
+      Number(b.source === 'manual') - Number(a.source === 'manual') ||
+      (b.end - b.start) - (a.end - a.start),
+  );
+  const kept: PiiSpan[] = [];
+  for (const span of sorted) {
+    const prev = kept[kept.length - 1];
+    if (!prev || span.start >= prev.end) {
+      kept.push(span);
+    } else if (span.end > prev.end) {
+      const manualWins = span.source === 'manual' && prev.source !== 'manual';
+      kept[kept.length - 1] = {
+        ...prev,
+        end: span.end,
+        text: sliceTextByByteOffsets(originalText, prev.start, span.end),
+        entity_type: manualWins ? span.entity_type : prev.entity_type,
+        source: manualWins ? 'manual' : prev.source,
+        score: Math.max(prev.score, span.score),
+      };
+    } else if (span.source === 'manual' && prev.source !== 'manual') {
+      kept[kept.length - 1] = {
+        ...prev,
+        entity_type: span.entity_type,
+        source: 'manual',
+        score: Math.max(prev.score, span.score),
+      };
+    }
+  }
+  return kept;
+}
+
+/**
  * Anonymize text by replacing detected PII spans with typed placeholders.
  *
  * This is the simple, vault-less path retained for backwards compatibility
@@ -50,8 +92,7 @@ export function anonymize(
     return { text: originalText, entityMap };
   }
 
-  // Sort spans by start position (should already be sorted from merger)
-  const sorted = [...spans].sort((a, b) => a.start - b.start);
+  const sorted = mergeOverlappingSpans(originalText, spans);
 
   let result = '';
   let cursor = 0;
@@ -110,7 +151,7 @@ export function anonymizeWithVault(
     return { text: originalText, entityMap, vaultData, recordsTouched };
   }
 
-  const sorted = [...spans].sort((a, b) => a.start - b.start);
+  const sorted = mergeOverlappingSpans(originalText, spans);
   let result = '';
   let cursor = 0;
 
