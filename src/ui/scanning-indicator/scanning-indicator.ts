@@ -6,6 +6,7 @@
 
 import { SHADOW_DESIGN_SYSTEM_STYLES } from '../shared/shadow-design-system';
 import { centerOverAnchor } from '../shared/anchored-position';
+import { MODAL_HOSTS } from '../shared/modal-stack';
 
 const SCANNING_INDICATOR_STYLES = `
   ${SHADOW_DESIGN_SYSTEM_STYLES}
@@ -113,6 +114,7 @@ export class ScanningIndicator {
   private readonly anchor: HTMLElement | null;
   private readonly keydownHandler = (event: KeyboardEvent): void => {
     if (event.key !== 'Escape' || !this.mounted) return;
+    if (!this.ownsEscape()) return;
     event.preventDefault();
     this.invokeCancel();
   };
@@ -197,6 +199,19 @@ export class ScanningIndicator {
     this.shadow.querySelector('.pg-cancel')?.addEventListener('click', () => {
       this.invokeCancel();
     });
+  }
+
+  /**
+   * Escape is this indicator's only when nothing else is in front of it. A
+   * dialog of the extension (a paste review, a file review) answers Escape
+   * itself, and a scan running behind it must not be cancelled by the key
+   * that closes it. With two scans at once (a paste and a file), Escape goes
+   * to the one shown last; the other keeps its Cancel button.
+   */
+  private ownsEscape(): boolean {
+    if (document.querySelector(MODAL_HOSTS)) return false;
+    const indicators = document.querySelectorAll('#pg-scanning-indicator-host');
+    return indicators[indicators.length - 1] === this.host;
   }
 
   private invokeCancel(): void {
