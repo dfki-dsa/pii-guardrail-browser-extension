@@ -1365,6 +1365,7 @@ const fileGuardFlow: FileGuardFlow = new FileGuardFlow({
     rebuildScope();
     void recordEmittedTokens();
   },
+  emittedOriginal: (token) => sessionPlaceholders.original(token),
   getAdaptiveThresholds: () => adaptiveThresholds,
   addToAllowlist: (text) => {
     if (findConflictingPattern(text, settings.blocklist)) return;

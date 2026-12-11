@@ -126,6 +126,23 @@ describe('failure dialog', () => {
     await expect(result).resolves.toBe('save-copy');
   });
 
+  test('a replacement clash offers the sanitized copy and no way to upload', async () => {
+    const result = showFileFailureDialog({
+      kind: 'token-clash',
+      name: 'a.csv',
+      detail: 'Affected: [EMAIL_1]. Save the sanitized copy and attach it in a chat in a new tab.',
+      canSaveCopy: true,
+      theme: 'dark',
+    });
+
+    expect(dialogRoot().textContent).toContain('a.csv was not uploaded.');
+    expect(dialogRoot().textContent).toContain('Nothing has been uploaded.');
+    expect(dialogRoot().textContent).toContain('in a new tab');
+    expect(labels()).toEqual(['Cancel', 'Save sanitized copy']);
+    press('save-copy');
+    await expect(result).resolves.toBe('save-copy');
+  });
+
   test('closing any failure dialog is cancel', async () => {
     const result = showFileFailureDialog({ kind: 'scan-failed', name: 'a.csv', canUploadOriginal: true, theme: 'dark' });
 

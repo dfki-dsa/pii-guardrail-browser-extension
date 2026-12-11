@@ -740,6 +740,131 @@ describe('FileGuardFlow', () => {
     });
   });
 
+  describe('a replacement this tab already uses for another value', () => {
+    const THEIRS = 'other.tab@example.com';
+    const OURS = 'this.tab@example.com';
+
+    /**
+     * Both tabs issued `[EMAIL_1]`. The vault kept the other tab's and moved
+     * this tab's address to `[EMAIL_2]`; this tab's `[EMAIL_1]` is on its page.
+     */
+    function vaultAfterRenumbering(): IdentityVaultData {
+      const vault = emptyVaultData();
+      for (const text of [THEIRS, OURS]) {
+        upsertEntity(vault, { start: 0, end: text.length, entity_type: 'EMAIL', score: 0.95, text, source: 'regex' });
+      }
+      return vault;
+    }
+
+    function clashHarness(depsPatch: Partial<FileGuardFlowDeps> = {}): Harness {
+      const h = harness({}, depsPatch);
+      h.detect.mockImplementation(async (text) => ({ spans: emailSpans(text), nerParticipated: true }));
+      h.vault = vaultAfterRenumbering();
+      return h;
+    }
+
+    test('the live map holds the other meaning: nothing is uploaded, recorded or remapped', async () => {
+      const h = clashHarness();
+      h.entityMap = new EntityMap({ '[EMAIL_1]': OURS });
+      const createObjectURL = stubDownloads();
+
+      const done = h.hold([makeFile('a.txt', `Write to ${THEIRS}.`)]);
+      await click(REVIEW, 'pg-file-confirm-btn');
+      await until(() => shadowOf(DIALOG) !== null, 'the clash dialog');
+      const dialog = shadowOf(DIALOG)!;
+      expect(dialog.textContent).toContain('a.txt was not uploaded.');
+      expect(dialog.textContent).toContain('already uses a replacement from this file for a different value');
+      expect(dialog.textContent).toContain('Affected: [EMAIL_1].');
+      expect(dialog.textContent).not.toContain(THEIRS);
+      expect(dialog.textContent).not.toContain(OURS);
+      expect(dialog.querySelector('#pg-file-dialog-upload-original')).toBeNull();
+      await click(DIALOG, 'pg-file-dialog-cancel');
+      await done;
+
+      expect(h.reinject).not.toHaveBeenCalled();
+      expect(h.recordTokens).not.toHaveBeenCalled();
+      expect(createObjectURL).not.toHaveBeenCalled();
+      // The page's own text still means what it meant.
+      expect(h.entityMap.toStored()).toEqual({ '[EMAIL_1]': OURS });
+      expect(noticeText()).toContain('a.txt was not uploaded.');
+    });
+
+    test('the map has moved on and only the tab ledger remembers: still a clash', async () => {
+      // A later paste of this tab's address moved the map to `[EMAIL_2]`.
+      const h = clashHarness({ emittedOriginal: (token) => (token === '[EMAIL_1]' ? OURS : undefined) });
+      h.entityMap = new EntityMap({ '[EMAIL_2]': OURS });
+
+      const done = h.hold([makeFile('a.txt', `Write to ${THEIRS}.`)]);
+      await click(REVIEW, 'pg-file-confirm-btn');
+      await click(DIALOG, 'pg-file-dialog-cancel');
+      await done;
+
+      expect(h.reinject).not.toHaveBeenCalled();
+      expect(h.recordTokens).not.toHaveBeenCalled();
+      expect(h.entityMap.toStored()).toEqual({ '[EMAIL_2]': OURS });
+    });
+
+    test('the sanitized copy can be saved, with its identities in the vault', async () => {
+      const NEW = 'new.person@example.com';
+      const h = clashHarness();
+      h.entityMap = new EntityMap({ '[EMAIL_1]': OURS });
+      const createObjectURL = stubDownloads();
+
+      const done = h.hold([makeFile('a.txt', `Write to ${THEIRS} and ${NEW}.`)]);
+      await click(REVIEW, 'pg-file-confirm-btn');
+      await click(DIALOG, 'pg-file-dialog-save-copy');
+      await done;
+
+      expect(h.reinject).not.toHaveBeenCalled();
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      const saved = (createObjectURL.mock.calls[0] as unknown as [File])[0];
+      expect(await readText(saved)).toBe('Write to [EMAIL_1] and [EMAIL_3].');
+      // Saved, so the copy can be restored from the vault wherever it is used.
+      expect(h.commitVault).toHaveBeenCalledTimes(1);
+      expect(h.vault.records.map((record) => [record.placeholder, record.originalText])).toEqual([
+        ['[EMAIL_1]', THEIRS],
+        ['[EMAIL_2]', OURS],
+        ['[EMAIL_3]', NEW],
+      ]);
+      // Not this page's tokens: recording them is what would misdirect a restore.
+      expect(h.recordTokens).not.toHaveBeenCalled();
+      expect(h.entityMap.toStored()).toEqual({ '[EMAIL_1]': OURS });
+    });
+
+    test('only the clashing file is held back; the others in the action are uploaded', async () => {
+      const h = clashHarness();
+      h.entityMap = new EntityMap({ '[EMAIL_1]': OURS });
+
+      const done = h.hold([makeFile('a.txt', `Write to ${THEIRS}.`), makeFile('b.txt', `Copy ${OURS}.`)]);
+      await until(() => (shadowOf(REVIEW)?.textContent ?? '').includes('File 1 of 2'), 'the first review');
+      await click(REVIEW, 'pg-file-confirm-btn');
+      await until(() => (shadowOf(REVIEW)?.textContent ?? '').includes('File 2 of 2'), 'the second review');
+      await click(REVIEW, 'pg-file-confirm-btn');
+      await click(DIALOG, 'pg-file-dialog-cancel');
+      await done;
+
+      expect(h.reinject).toHaveBeenCalledTimes(1);
+      const [, files] = h.reinject.mock.calls[0];
+      expect(files.map((file) => file.name)).toEqual(['b.txt']);
+      expect(await readText(files[0])).toBe('Copy [EMAIL_2].');
+      expect(h.recordTokens).toHaveBeenCalledWith(['[EMAIL_2]']);
+      expect(h.entityMap.getOriginal('[EMAIL_1]')).toBe(OURS);
+    });
+
+    test('the same value under the same token is no clash, whatever its case', async () => {
+      const h = clashHarness({ emittedOriginal: (token) => (token === '[EMAIL_1]' ? THEIRS : undefined) });
+      h.entityMap = new EntityMap({ '[EMAIL_1]': THEIRS });
+
+      const done = h.hold([makeFile('a.txt', `Write to ${THEIRS.toUpperCase().replace('.COM', '.com')}.`)]);
+      await click(REVIEW, 'pg-file-confirm-btn');
+      await done;
+
+      expect(h.reinject).toHaveBeenCalledTimes(1);
+      expect(await readText(h.reinject.mock.calls[0][1][0])).toBe('Write to [EMAIL_1].');
+      expect(h.recordTokens).toHaveBeenCalledWith(['[EMAIL_1]']);
+    });
+  });
+
   describe('a chat that changed while the files were held', () => {
     const changed: ReinjectOutcome = { status: 'failed', reason: 'destination-changed' };
 

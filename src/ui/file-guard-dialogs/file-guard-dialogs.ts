@@ -252,6 +252,8 @@ export type FileFailureKind =
   | 'rebuild-failed'
   /** The page has no file input the file can be handed back through. */
   | 'reinject-failed'
+  /** The rewritten file uses a replacement this page already uses for another value. */
+  | 'token-clash'
   /** The extension was reloaded under this page. */
   | 'extension-reloaded';
 
@@ -281,6 +283,10 @@ const FAILURE_COPY: Record<FileFailureKind, { title: (name: string) => string; b
   'reinject-failed': {
     title: (name) => `${name} could not be attached.`,
     body: 'Privacy Guardrail could not tell which upload control on this page to use, so nothing has been uploaded.',
+  },
+  'token-clash': {
+    title: (name) => `${name} was not uploaded.`,
+    body: 'This tab already uses a replacement from this file for a different value, so a reply about the file could be restored to the wrong one. Nothing has been uploaded.',
   },
   'extension-reloaded': {
     title: () => 'Privacy Guardrail was updated or reloaded.',

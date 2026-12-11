@@ -36,6 +36,16 @@ describe('TabLedger', () => {
     expect(ledger.entries({})).toEqual({ '[PERSON_1]': 'Ada' });
   });
 
+  test('answers what a token stood for when it was emitted, whatever the map says now', () => {
+    const ledger = new TabLedger();
+    ledger.note('[EMAIL_1]', 'ada@example.com');
+    ledger.note('[EMAIL_2]', undefined);
+
+    expect(ledger.original('[EMAIL_1]')).toBe('ada@example.com');
+    expect(ledger.original('[EMAIL_2]')).toBeUndefined();
+    expect(ledger.original('[EMAIL_3]')).toBeUndefined();
+  });
+
   test('clear forgets everything', () => {
     const ledger = new TabLedger();
     ledger.note('[PERSON_1]', 'Ada');

@@ -29,6 +29,14 @@ export class TabLedger {
   }
 
   /**
+   * What `token` stood for when this session last put it into the page;
+   * undefined for a token it has not emitted, or emitted without knowing.
+   */
+  original(token: string): string | undefined {
+    return this.emitted.get(token);
+  }
+
+  /**
    * Record that `token` went into the page standing for `original`. Noting a
    * token again without an original keeps the one already on record.
    */

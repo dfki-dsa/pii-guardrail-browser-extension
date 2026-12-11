@@ -31,7 +31,7 @@ import {
   type PreparedFile,
   type SanitizeContext,
 } from '../shared/file-review/file-pipeline';
-import type { IdentityVaultData } from '../shared/identity-vault';
+import { normalizeKey, type IdentityVaultData } from '../shared/identity-vault';
 import type { EntityType, Settings, UnsupportedFileBehavior } from '../shared/message-types';
 import {
   downloadFile,
@@ -77,6 +77,13 @@ export interface FileGuardFlowDeps {
   commitEntityMap: (entityMap: EntityMap) => void;
   /** Add replacement tokens to the tab ledger and file them, as after a paste. */
   recordTokens: (tokens: readonly string[]) => void;
+  /**
+   * What this page session put `token` into the page for, when it has: the
+   * tab ledger's answer. It can differ from the vault's. Two tabs can issue
+   * the same token to different values, the vault keeps one of them, and the
+   * other tab's text is already on its page.
+   */
+  emittedOriginal?: (token: string) => string | undefined;
   getAdaptiveThresholds: () => Record<string, number>;
   addToAllowlist: (text: string) => void;
   addToBlocklist: (text: string, entityType: EntityType) => void;
@@ -114,6 +121,17 @@ interface ApprovedFile {
   approvedSpans: SegmentSpan[];
 }
 
+/**
+ * A rebuilt file that must not go to this page: one of its replacements
+ * already stands for a different value here.
+ */
+interface ClashedFile {
+  entry: ApprovedFile;
+  /** The rebuilt file, correct by the vault, for the user to attach elsewhere. */
+  file: File;
+  tokens: string[];
+}
+
 /** One attempt at rebuilding the approved files of an action. */
 interface FileRebuild {
   /** The vault with this attempt's records in it; undefined with the vault off. */
@@ -121,6 +139,7 @@ interface FileRebuild {
   entityMap: EntityMap;
   outputs: Array<{ order: number; file: File }>;
   failed: Array<{ entry: ApprovedFile; reason: string }>;
+  clashed: ClashedFile[];
   replacedCount: number;
   tokens: Set<string>;
 }
@@ -400,7 +419,10 @@ export class FileGuardFlow {
       for (let attempt = 1; attempt <= MAX_VAULT_COMMIT_ATTEMPTS; attempt++) {
         const rebuild = this.rebuildApproved(approved, baseVault, settings.defaultReplacementMode);
 
-        if (rebuild.outputs.length === 0 || !rebuild.vault) {
+        // A file held back for a clash is still offered as a copy to save,
+        // and its placeholders have to be in the vault for that copy to be
+        // restorable.
+        if ((rebuild.outputs.length === 0 && rebuild.clashed.length === 0) || !rebuild.vault) {
           committed = rebuild;
           break;
         }
@@ -451,6 +473,9 @@ export class FileGuardFlow {
       for (const { entry, reason } of committed.failed) {
         await this.askAfterRebuildFailure(entry, reason, outcome);
       }
+      for (const clash of committed.clashed) {
+        await this.askAfterTokenClash(clash, outcome);
+      }
     }
 
     await this.finish(held, outcome);
@@ -471,6 +496,7 @@ export class FileGuardFlow {
       entityMap: this.deps.getEntityMap(),
       outputs: [],
       failed: [],
+      clashed: [],
       replacedCount: 0,
       tokens: new Set(),
     };
@@ -488,6 +514,17 @@ export class FileGuardFlow {
         continue;
       }
 
+      const clashing = this.clashingTokens(sanitized);
+      if (clashing.length > 0) {
+        // The file is right by the vault and wrong for this page. Its records
+        // stay in the vault, so the copy offered for saving can be restored;
+        // its mappings stay out of the conversation map, which keeps what the
+        // page's own text means.
+        if (sanitized.vault) rebuild.vault = sanitized.vault;
+        rebuild.clashed.push({ entry, file: toOutputFile(entry.prepared, sanitized), tokens: clashing });
+        continue;
+      }
+
       // Adopt the copies this file worked on.
       if (sanitized.vault) rebuild.vault = sanitized.vault;
       rebuild.entityMap = sanitized.entityMap;
@@ -496,6 +533,62 @@ export class FileGuardFlow {
       for (const token of sanitized.tokens) rebuild.tokens.add(token);
     }
     return rebuild;
+  }
+
+  /**
+   * The replacements of a rebuilt file that already mean something else on
+   * this page.
+   *
+   * A token has one meaning in the vault. This tab can hold another: it and a
+   * second tab issued the same token to different values, the vault kept the
+   * other tab's, and this tab's text was already on the page. A file naming
+   * the other tab's value is then rebuilt with that token, correctly by the
+   * vault. On this page the token would stand for two values at once, and
+   * whichever the page kept, a reply about one of them would be restored to
+   * the other.
+   */
+  private clashingTokens(sanitized: Extract<ReturnType<typeof sanitizePreparedFile>, { ok: true }>): string[] {
+    const live = this.deps.getEntityMap();
+    const clashing: string[] = [];
+    for (const token of sanitized.tokens) {
+      // The vault says what the file means by a token; without a vault the
+      // file's own map does.
+      const record = sanitized.vault?.records.find(
+        (candidate) => candidate.placeholder === token || candidate.syntheticValue === token,
+      );
+      const meaning = record?.originalText ?? sanitized.entityMap.getOriginal(token);
+      if (meaning === undefined) continue;
+
+      const key = normalizeKey(meaning);
+      const here = [this.deps.emittedOriginal?.(token), live.getOriginal(token)];
+      if (here.some((original) => original !== undefined && normalizeKey(original) !== key)) {
+        clashing.push(token);
+      }
+    }
+    return clashing;
+  }
+
+  /**
+   * A file whose replacements clash with this page's: nothing is uploaded,
+   * not even by choice of the original here, and the rebuilt copy is offered
+   * for saving. Its tokens are not recorded for this page: recording them is
+   * what would make the page's own text restore to the wrong value.
+   */
+  private async askAfterTokenClash(clash: ClashedFile, outcome: Outcome): Promise<void> {
+    const placeholders = clash.tokens.filter((token) => /^\[[A-Z_]+_\d+\]$/.test(token));
+    const choice = await this.withModalTurn(() =>
+      showFileFailureDialog({
+        kind: 'token-clash',
+        name: clash.entry.prepared.name,
+        detail: `${
+          placeholders.length > 0 ? `Affected: ${placeholders.join(', ')}. ` : ''
+        }Save the sanitized copy and attach it in a chat in a new tab.`,
+        canSaveCopy: true,
+        theme: this.deps.getSettings().theme,
+      }),
+    );
+    if (choice === 'save-copy') downloadFile(clash.file, clash.file.name);
+    outcome.notUploaded.push(clash.entry.prepared.name);
   }
 
   /** A file that cannot be rewritten safely: the original by explicit choice, or nothing. */
