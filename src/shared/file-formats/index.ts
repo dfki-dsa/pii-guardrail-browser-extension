@@ -15,6 +15,7 @@ import type {
   EquivalenceResult,
   FileFormat,
   ParsedDocument,
+  RebuildOptions,
   RebuildResult,
   Segment,
   SegmentReplacement,
@@ -58,6 +59,7 @@ export function parseDocument(format: FileFormat, source: string): ParsedDocumen
 export function rebuildDocument(
   doc: ParsedDocument,
   replacements: readonly SegmentReplacement[],
+  options: RebuildOptions = {},
 ): RebuildResult {
   switch (doc.format) {
     case 'txt':
@@ -65,7 +67,7 @@ export function rebuildDocument(
     case 'md':
       return rebuildMd(doc, replacements);
     case 'csv':
-      return rebuildCsv(doc, replacements);
+      return rebuildCsv(doc, replacements, options);
     case 'json':
       return rebuildJson(doc, replacements);
   }
@@ -76,10 +78,11 @@ export function verifyEquivalence(
   doc: ParsedDocument,
   output: string,
   replacements: readonly SegmentReplacement[] = [],
+  options: RebuildOptions = {},
 ): EquivalenceResult {
   switch (doc.format) {
     case 'csv':
-      return verifyCsvEquivalence(doc, output, replacements);
+      return verifyCsvEquivalence(doc, output, replacements, options);
     case 'json':
       return verifyJsonEquivalence(doc, output, replacements);
     default:

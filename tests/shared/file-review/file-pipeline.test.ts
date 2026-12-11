@@ -186,6 +186,25 @@ describe('restorePreparedFile', () => {
     expect(restored.text).toBe('id,name,ok\n1,"Doe, Jane",yes\n');
   });
 
+  test.each(['+49 30 1234567', '-12.50', '@jane_doe', '=A1'])(
+    'restores a CSV cell that starts with a formula character as it was: %s',
+    (original) => {
+      const sourceText = `name,value\nJane,${original}\n`;
+      const source = prepared('in.csv', sourceText);
+      const sanitized = sanitizePreparedFile(source, findManualSpans(source.segments, original, 'PHONE', []), {
+        vault: emptyVaultData(),
+        defaultMode: 'placeholder',
+      });
+      if (!sanitized.ok || !sanitized.vault) throw new Error('setup failed');
+      expect(sanitized.text).toBe('name,value\nJane,[PHONE_1]\n');
+
+      const restored = restorePreparedFile(prepared('in.csv', sanitized.text), sanitized.vault);
+
+      if (!restored.ok) throw new Error(restored.reason);
+      expect(restored.text).toBe(sourceText);
+    },
+  );
+
   test('restores placeholders a model rewrote: lower case, a space for the underscore, no brackets', () => {
     const { vault } = sanitizedThenVault('a.txt', 'Jane Doe', 'Jane Doe');
     const mangled = 'person 1 agreed; [person_1] signed; Person_1 left; PERSON 1 stayed.';

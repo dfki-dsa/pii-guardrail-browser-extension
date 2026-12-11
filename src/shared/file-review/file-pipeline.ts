@@ -240,7 +240,8 @@ export type RestoredFile =
  * The reverse of sanitizing, for a file a model wrote: put originals back
  * wherever a replacement the vault knows appears. Structured files are
  * restored value by value and must keep their structure, as when sanitizing.
- * A JSON number that became a string on the way out stays a string.
+ * A JSON number that became a string on the way out stays a string. A CSV
+ * cell gets its original back as it was, with no formula guard.
  */
 export function restorePreparedFile(prepared: PreparedFile, vault: IdentityVaultData): RestoredFile {
   // Only records whose replacement could appear somewhere in the file or its
@@ -325,8 +326,12 @@ export function restorePreparedFile(prepared: PreparedFile, vault: IdentityVault
     }
   }
 
-  const rebuilt = rebuildDocument(prepared.doc, replacements);
-  const equivalence = verifyEquivalence(prepared.doc, rebuilt.text, replacements);
+  // No formula guard here. The guard keeps a replacement from turning an inert
+  // cell into a formula; what goes in now are the user's own values, and a
+  // phone number that was `+49 30 1234567` has to come back as exactly that.
+  const asWritten = { guardFormulas: false };
+  const rebuilt = rebuildDocument(prepared.doc, replacements, asWritten);
+  const equivalence = verifyEquivalence(prepared.doc, rebuilt.text, replacements, asWritten);
   if (!equivalence.ok) return { ok: false, reason: equivalence.reason };
 
   return {

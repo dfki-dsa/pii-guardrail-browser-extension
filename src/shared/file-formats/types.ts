@@ -94,6 +94,16 @@ export interface RebuildResult {
   formulaGuarded: number[];
 }
 
+/** How a rebuild treats the values it writes. */
+export interface RebuildOptions {
+  /**
+   * Keep a CSV cell inert when its new value would start a formula and its
+   * old one did not. On unless set to false. Restoring turns it off: what it
+   * writes are the user's own values, and they have to come back as they were.
+   */
+  guardFormulas?: boolean;
+}
+
 export type EquivalenceResult = { ok: true } | { ok: false; reason: string };
 
 /** A span in projection coordinates, as UTF-16 string indices. */

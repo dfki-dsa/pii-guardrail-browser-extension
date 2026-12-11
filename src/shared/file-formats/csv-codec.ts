@@ -2,6 +2,7 @@ import { parseWholeText, rebuildWholeText } from './txt-codec';
 import type {
   EquivalenceResult,
   ParsedDocument,
+  RebuildOptions,
   RebuildResult,
   Segment,
   SegmentReplacement,
@@ -268,17 +269,21 @@ function encodeCell(value: string, wasQuoted: boolean, delimiter: string): strin
   return mustQuote ? `"${value.replace(/"/g, '""')}"` : value;
 }
 
-/** The value each changed cell will decode to, formula guard applied. */
+/** The value each changed cell will decode to, formula guard applied unless it is off. */
 function finalCellValues(
   doc: ParsedDocument,
   replacements: readonly SegmentReplacement[],
+  options: RebuildOptions = {},
 ): { values: Map<number, string>; guarded: number[] } {
+  const guard = options.guardFormulas !== false;
   const values = new Map<number, string>();
   const guarded: number[] = [];
   for (const replacement of replacements) {
     const segment = doc.segments[replacement.segmentIndex];
     if (!segment || replacement.value === segment.value) continue;
-    const result = guardFormula(segment.value, replacement.value);
+    const result = guard
+      ? guardFormula(segment.value, replacement.value)
+      : { value: replacement.value, guarded: false };
     values.set(segment.index, result.value);
     if (result.guarded) guarded.push(segment.index);
   }
@@ -292,11 +297,12 @@ function finalCellValues(
 export function rebuildCsv(
   doc: ParsedDocument,
   replacements: readonly SegmentReplacement[],
+  options: RebuildOptions = {},
 ): RebuildResult {
   if (doc.fallbackPlainText) return rebuildWholeText(doc, replacements);
 
   const delimiter = doc.delimiter ?? ',';
-  const { values, guarded } = finalCellValues(doc, replacements);
+  const { values, guarded } = finalCellValues(doc, replacements, options);
   const changed = [...values.keys()].sort((a, b) => a - b);
   const parts: string[] = [];
   let cursor = 0;
@@ -323,13 +329,14 @@ export function verifyCsvEquivalence(
   doc: ParsedDocument,
   output: string,
   replacements: readonly SegmentReplacement[] = [],
+  options: RebuildOptions = {},
 ): EquivalenceResult {
   if (doc.fallbackPlainText) return { ok: true };
 
   const { rows, error } = parseRecords(output, doc.delimiter ?? ',');
   if (error) return { ok: false, reason: `The rewritten file is not valid delimited text: ${error}.` };
 
-  const { values } = finalCellValues(doc, replacements);
+  const { values } = finalCellValues(doc, replacements, options);
   let at = 0;
   for (let record = 0; record < rows.length; record++) {
     for (let column = 0; column < rows[record].length; column++) {
