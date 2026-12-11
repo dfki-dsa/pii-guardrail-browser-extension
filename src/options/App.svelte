@@ -8,6 +8,8 @@
 	import CancelDetectionCard from './components/CancelDetectionCard.svelte';
 	import CodeBlocksCard from './components/CodeBlocksCard.svelte';
 	import DebugSystemCheckCard from './components/DebugSystemCheckCard.svelte';
+	import DocumentSanitizerCard from './components/DocumentSanitizerCard.svelte';
+	import ExperimentalFilesCard from './components/ExperimentalFilesCard.svelte';
 	import PublicSupportCard from './components/PublicSupportCard.svelte';
 	import SensitivityCard from './components/SensitivityCard.svelte';
 	import SystemCompatibilityCard from './components/SystemCompatibilityCard.svelte';
@@ -111,6 +113,20 @@
 		<CancelDetectionCard settings={model.settings} setValue={model.setCancelDetectionBehavior} />
 
 		<CodeBlocksCard settings={model.settings} setValue={model.setSkipCodeBlocks} />
+
+		<ExperimentalFilesCard
+			settings={model.settings}
+			records={model.vaultRecords}
+			setEnabled={model.setFileUploadGuardEnabled}
+			setUnsupportedFileBehavior={model.setUnsupportedFileBehavior}
+			setUnsupportedImageBehavior={model.setUnsupportedImageBehavior}
+		/>
+
+		<DocumentSanitizerCard
+			settings={model.settings}
+			vaultData={model.vaultData}
+			transactVault={model.transactVault}
+		/>
 
 		<PublicSupportCard />
 

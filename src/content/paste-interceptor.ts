@@ -20,6 +20,7 @@ import { MIN_PASTE_LENGTH } from '../shared/constants';
 import { detectionOptionsFromSettings } from '../shared/detection-config';
 import { loadSettings } from '../shared/storage';
 import { sendRuntimeMessageBestEffort } from './runtime-messaging';
+import { isReinjecting, type PasteOwner } from './paste-coordinator';
 
 function getErrorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -84,6 +85,11 @@ export interface PasteInterceptorCallbacks {
 export interface PasteInterceptorOptions {
   /** Delays detection until the content script has restored its local state. */
   waitForReady?: () => Promise<void>;
+  /**
+   * Asked once per paste, before anything else, who owns it. Supplied by the
+   * upload guard's paste coordinator; answers `text` whenever the guard is off.
+   */
+  pasteOwner?: (event: ClipboardEvent) => PasteOwner;
 }
 
 /**
@@ -120,6 +126,7 @@ export class PasteInterceptor {
     null;
   private activePasteText: string | null = null;
   private waitForReady: () => Promise<void>;
+  private pasteOwner?: (event: ClipboardEvent) => PasteOwner;
 
   constructor(
     adapter: SiteAdapter,
@@ -129,6 +136,7 @@ export class PasteInterceptor {
     this.adapter = adapter;
     this.callbacks = callbacks;
     this.waitForReady = options.waitForReady ?? (() => Promise.resolve());
+    this.pasteOwner = options.pasteOwner;
   }
 
   /** Start listening for paste events on the input element. */
@@ -190,6 +198,13 @@ export class PasteInterceptor {
 
   private handlePaste = (event: ClipboardEvent): void => {
     if (!this.enabled) return;
+
+    // The upload guard handing files back to the page; not a paste to review.
+    if (isReinjecting()) return;
+    // A clipboard that carries files and no text of its own belongs to the
+    // upload guard. Without a coordinator, or with the guard off, the answer
+    // is always the text path and nothing here changes.
+    if (this.pasteOwner?.(event) === 'files') return;
 
     const target = composedTarget(event);
     const adapterInput = this.adapter.getInputElement();

@@ -1,3 +1,5 @@
+import type { IdentityVaultData } from './identity-vault';
+
 export type GroupName =
   | 'Identity'
   | 'Contact'
@@ -162,6 +164,17 @@ export interface PiiResultResponse {
       totalMs: number;
       nerMs?: number;
     };
+    /**
+     * Set when detection failed. `spans` is then empty because nothing was
+     * scanned, not because nothing was found. The paste path does not read it;
+     * the file flow does, so a failed scan is never presented as a clean one.
+     */
+    error?: string;
+    /**
+     * True when an external NER provider ran for this request and answered.
+     * False or absent means the result is pattern recognizers only.
+     */
+    nerParticipated?: boolean;
   };
 }
 
@@ -335,6 +348,8 @@ export type CancelDetectionBehavior = 'ask' | 'paste-original' | 'drop';
  *    then offer Undo / Review from a short-lived notice.
  */
 export type PasteReviewMode = 'review' | 'auto';
+/** What to do with an attached file the upload guard cannot review. */
+export type UnsupportedFileBehavior = 'ask' | 'upload-unreviewed' | 'block';
 export type LocalAiUnloadTimeoutMs = 60_000 | 300_000 | 600_000 | 1_800_000 | null;
 
 export interface Settings {
@@ -377,6 +392,12 @@ export interface Settings {
   keepLocalAiLoadedWhileActive: boolean;
   /** Proactively load Local AI when the user is active on a foreground supported page. */
   autoWarmLocalAiOnActiveSupportedPage: boolean;
+  /** Experimental: review attached documents before they reach the page. Subordinate to `enabled`. */
+  fileUploadGuardEnabled: boolean;
+  /** Remembered choice for documents the upload guard cannot review. */
+  unsupportedFileBehavior: UnsupportedFileBehavior;
+  /** Remembered choice for images, kept apart from documents: pasted screenshots are frequent. */
+  unsupportedImageBehavior: UnsupportedFileBehavior;
 }
 
 /**
@@ -404,7 +425,31 @@ export interface PageProtectionStateResponse {
   };
 }
 
+/**
+ * Write the identity vault, but only if storage still holds the vault the
+ * sender built `nextVault` from. Handled by the service worker, which every
+ * tab and the options page share, so two writers cannot both win.
+ */
+export interface CommitIdentityVaultRequest {
+  type: 'COMMIT_IDENTITY_VAULT';
+  payload: {
+    /** `vaultFingerprint` of the vault `nextVault` was derived from. */
+    expectedFingerprint: string;
+    nextVault: IdentityVaultData;
+  };
+}
+
+export interface CommitIdentityVaultResponse {
+  type: 'COMMIT_IDENTITY_VAULT_RESULT';
+  payload:
+    | { committed: true; vault: IdentityVaultData }
+    /** Storage had changed. Nothing was written; `currentVault` is what it holds. */
+    | { committed: false; currentVault: IdentityVaultData };
+}
+
 export type Message =
+  | CommitIdentityVaultRequest
+  | CommitIdentityVaultResponse
   | DetectPiiRequest
   | CancelDetectionRequest
   | DetectionCanceledResponse

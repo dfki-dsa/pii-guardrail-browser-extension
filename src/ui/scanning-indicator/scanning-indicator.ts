@@ -6,6 +6,7 @@
 
 import { SHADOW_DESIGN_SYSTEM_STYLES } from '../shared/shadow-design-system';
 import { centerOverAnchor } from '../shared/anchored-position';
+import { MODAL_HOSTS } from '../shared/modal-stack';
 
 const SCANNING_INDICATOR_STYLES = `
   ${SHADOW_DESIGN_SYSTEM_STYLES}
@@ -89,6 +90,10 @@ const SCANNING_INDICATOR_STYLES = `
   }
 `;
 
+function shortenFileName(name: string): string {
+  return name.length > 40 ? `${name.slice(0, 24)}…${name.slice(-12)}` : name;
+}
+
 export class ScanningIndicator {
   private host: HTMLDivElement;
   private shadow: ShadowRoot;
@@ -102,12 +107,14 @@ export class ScanningIndicator {
   private counterInterval: number | null = null;
   private startTimeMs: number | null = null;
   private cancelInvoked = false;
+  private progressLabel: string | null = null;
   private readonly theme: 'dark' | 'light';
   private readonly onCancel?: () => void;
   /** The message box being pasted into; the indicator lines up with it. */
   private readonly anchor: HTMLElement | null;
   private readonly keydownHandler = (event: KeyboardEvent): void => {
     if (event.key !== 'Escape' || !this.mounted) return;
+    if (!this.ownsEscape()) return;
     event.preventDefault();
     this.invokeCancel();
   };
@@ -157,6 +164,23 @@ export class ScanningIndicator {
     document.removeEventListener('keydown', this.keydownHandler, true);
   }
 
+  /**
+   * Show determinate progress for a file scanned in parts: "Scanning
+   * report.csv (part 3 of 12)". Once called, the label is owned by progress
+   * and the time-based "Still scanning" wording no longer replaces it; the
+   * elapsed counter and the long-running warning state still apply.
+   */
+  setProgress(completedWindows: number, totalWindows: number, fileName?: string): void {
+    const subject = fileName ? `Scanning ${shortenFileName(fileName)}` : 'Scanning for personal data';
+    if (totalWindows <= 1) {
+      this.progressLabel = subject;
+    } else {
+      const part = Math.min(totalWindows, Math.max(1, completedWindows + 1));
+      this.progressLabel = `${subject} (part ${part} of ${totalWindows})`;
+    }
+    this.setLabel(this.progressLabel);
+  }
+
   private render(): void {
     this.shadow.innerHTML = `
       <style>${SCANNING_INDICATOR_STYLES}</style>
@@ -175,6 +199,19 @@ export class ScanningIndicator {
     this.shadow.querySelector('.pg-cancel')?.addEventListener('click', () => {
       this.invokeCancel();
     });
+  }
+
+  /**
+   * Escape is this indicator's only when nothing else is in front of it. A
+   * dialog of the extension (a paste review, a file review) answers Escape
+   * itself, and a scan running behind it must not be cancelled by the key
+   * that closes it. With two scans at once (a paste and a file), Escape goes
+   * to the one shown last; the other keeps its Cancel button.
+   */
+  private ownsEscape(): boolean {
+    if (document.querySelector(MODAL_HOSTS)) return false;
+    const indicators = document.querySelectorAll('#pg-scanning-indicator-host');
+    return indicators[indicators.length - 1] === this.host;
   }
 
   private invokeCancel(): void {
@@ -235,7 +272,8 @@ export class ScanningIndicator {
 
   private setLabel(text: string): void {
     if (this.labelEl) {
-      this.labelEl.textContent = text;
+      // Determinate progress says more than "Still scanning" does.
+      this.labelEl.textContent = this.progressLabel ?? text;
     }
   }
 

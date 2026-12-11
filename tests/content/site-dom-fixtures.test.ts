@@ -92,6 +92,25 @@ describe.each(FIXTURES)('$name captured markup', ({ file, adapter, composer }) =
     }
   });
 
+  it('hints at the file input beside the message box', () => {
+    // The upload control in these fixtures is synthetic (ADR-0003 Phase 0 has
+    // not captured the real ones), so this pins the hint's logic — the single
+    // file input nearest the composer — not any site's markup.
+    mount(file);
+
+    const hint = adapter().getFileInput?.();
+    expect(hint).toBe(document.querySelector('[data-pg-fixture="file-input"]'));
+    expect(hint?.type).toBe('file');
+  });
+
+  it('gives no file-input hint when two inputs are equally near', () => {
+    mount(file);
+    const first = document.querySelector('[data-pg-fixture="file-input"]') as HTMLInputElement;
+    first.after(first.cloneNode());
+
+    expect(adapter().getFileInput?.()).toBeNull();
+  });
+
   it('reads the reply and not the composer, whatever the adapter does', () => {
     // The scan takes no selectors from the adapter, so this holds even for a
     // fixture whose composer selector has stopped matching.

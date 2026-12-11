@@ -159,6 +159,7 @@ describe('deriveChipReason', () => {
 describe('chipReasonMessage', () => {
   const required: Record<ChipReason, RegExp> = {
     'composer-not-found': /message box/i,
+    'file-picker-not-reviewed': /file picker/i,
     'pattern-only': /pattern detection only/i,
     'low-memory-protection': /low memory protection/i,
     'enabled-despite-low-memory': /enabled despite low memory/i,

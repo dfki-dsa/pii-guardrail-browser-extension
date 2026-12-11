@@ -44,6 +44,10 @@ Email: datenschutz@dfki.de
 The extension processes data on your device for the following purposes:
 
 - **Local detection** of personal data in text you paste or enter on supported sites.
+- **Local review of documents, if you switch it on.** With the experimental **Document upload
+  review** setting enabled, or when you use the **Document sanitizer** on the extension's options
+  page, the extension reads text files you select (`.txt`, `.md`, `.csv`, `.json`) to detect,
+  review, and replace personal data in them, and to restore original values in a file. See §6.
 - **Review and marking** of detected items so you can decide what to keep, replace, or ignore.
 - **Replacement** of selected items with placeholders or synthetic substitutes. If you switch on
   the optional **auto-mode**, detected items are replaced as soon as you paste, without
@@ -82,6 +86,7 @@ Privacy Guardrail does **not** include:
 - automatic remote feedback collection
 - automatic crash report upload
 - upload of clipboard content
+- upload of the contents or names of files you attach or sanitize
 - upload of prompts or responses
 - upload of detected entities
 - upload of identity maps or vault data
@@ -89,13 +94,15 @@ Privacy Guardrail does **not** include:
 - upload of model input
 
 Detection runs in the browser using local deterministic recognizers and, where available, a
-local AI/NER model packaged with the extension. Pasted text is **not** sent to any remote
-inference service by the extension.
+local AI/NER model packaged with the extension. Pasted text and the contents of reviewed files
+are **not** sent to any remote inference service by the extension.
 
-## 6. Clipboard Access
+## 6. Clipboard and File Access
 
 Because the extension works on text you copy and paste, this section describes precisely when
-and how it accesses clipboard content.
+and how it accesses clipboard content. Access to files, which happens only if you switch on an
+experimental feature or use the Document sanitizer, is described at the end of this section
+under **File access**.
 
 **No clipboard permissions.** The extension's manifest requests neither the `clipboardRead` nor
 the `clipboardWrite` browser permission. Those permissions are what would allow an extension to
@@ -154,6 +161,76 @@ are already on; the text is not inspected, not stored, and never leaves your bro
 In every case, clipboard content is processed **locally in your browser**. As stated in §5, it is
 never transmitted to DFKI.
 
+### File access (experimental document review)
+
+By default the extension does not read any file. It reads files only in the two situations
+below, both of which you start yourself.
+
+**No new permissions.** Document review uses no browser permission beyond those the extension
+already has and adds no websites. The extension has no permission to read files from your disk.
+It can only read a file that you yourself hand to the page or to the extension: by choosing it
+in a file picker, dragging it in, or pasting it.
+
+**1. Document upload review on supported chat sites — off unless you enable it.** If you switch
+on the experimental **Document upload review** setting, then on the supported sites listed in §7,
+and only while master protection is on:
+
+- When you attach a file with the page's upload control, drop a file onto the page, or paste a
+  copied file, the extension takes the file before the page receives it and reads its name, type,
+  size, and — for `.txt`, `.md`, `.csv`, and `.json` files of at most 1 MB — its contents.
+- The contents are decoded and scanned **in your browser's memory** by the same local detection
+  used for pasted text, and the items found are shown to you for review.
+- When you confirm, the extension builds a copy with the items you approved replaced and hands
+  that copy to the page's upload control. If you choose **Upload original**, the unchanged file
+  is handed over instead. If you cancel, or if the scan or the rebuild fails, nothing is handed
+  to the page.
+- Other files (for example PDFs, Office documents, images, or larger files) are **not opened**.
+  The extension looks only at their name, type, and size, and asks you whether to upload them
+  without review. Your answer can be remembered in your settings.
+- While this setting is on, the extension looks at every paste on a supported site to see
+  whether it carries files, not only pastes into the chat input field. For a paste that does, it
+  also reads the pasted text to tell whether that text is merely the files' own names. A paste
+  that carries no file is handled exactly as described above under "When you paste". If a paste
+  carries both a file and text of its own, the file is held for review and the text is treated
+  as any pasted text is: reviewed if it is long enough and aimed at the chat input field, and
+  otherwise inserted unchanged.
+
+With the setting off — the default — none of this happens: the extension does not look at files
+you attach, drop, or paste, and they reach the page as if the extension were not installed.
+
+**2. Document sanitizer on the options page.** If you open the extension's options page and
+give a file to the **Document sanitizer** card, the extension reads that one file in your
+browser's memory, scans it locally, shows you the review, and — when you choose to — saves a
+sanitized copy through your browser's normal download. In **Restore placeholders in a file**
+mode it instead replaces placeholders and synthetic values in the file with the original values
+from your identity vault and saves the result as a new file. This happens on the extension's own
+page; no website is involved and nothing is uploaded.
+
+**What is and is not kept.** File contents — original or sanitized — and file names are **not
+written to extension storage**. They are held in memory for the duration of the action and then
+released. What is stored afterwards is the same as after a reviewed paste, under the same
+cross-session memory setting (§9): identity vault entries for the values you approved for
+replacement, the list of placeholders used on that chat page, and any allowlist or blocklist
+entry you add from the review. A data file with many different names or addresses can add many
+identity vault entries in one step; the review shows the number beforehand. No entry is added to the
+local feedback log by document review. A sanitized or restored copy is written to your disk only
+if you choose to save it, as an ordinary browser download outside the extension.
+
+**File-picker notice.** The page script described under "When you copy" also notices when a
+supported site opens a kind of file picker that the extension cannot review, and reports that
+single fact to the extension so it can show you a warning. The report contains no file name, no
+file content, and no reference to any file. Like the clipboard observer, this is part of the page
+scripts injected on the supported sites and is present there whether or not document upload
+review is on; with it off, nothing in the extension acts on the report.
+
+**How to switch it off.** Document upload review is off by default and is controlled by its own
+setting in the popup and on the options page. It also stops whenever master protection is off.
+The Document sanitizer does nothing unless you give it a file.
+
+In every case, file contents are processed **locally in your browser**. As stated in §5, they are
+never transmitted to DFKI. A file you upload to an AI service after review is sent by you to that
+provider (§7).
+
 ## 7. AI Services (ChatGPT, Claude, Gemini)
 
 The extension supports use alongside third-party AI chat services, currently:
@@ -184,7 +261,7 @@ you use:
 
 | Storage key | Contents | Why it is necessary |
 | --- | --- | --- |
-| `pg_settings` | Your preferences (categories, sensitivity, replacement mode, theme, Local AI options, allow/block lists) | To apply your chosen configuration |
+| `pg_settings` | Your preferences (categories, sensitivity, replacement mode, theme, Local AI options, allow/block lists, whether document upload review is on and your remembered choice for files it cannot review) | To apply your chosen configuration |
 | `pg_conversation_records` | The replacement placeholders used in a conversation, keyed by conversation URL. Placeholders only — no original values | To know which replacements may be restored on a given page |
 | `pg_entity_maps` | Placeholder ↔ original-value mappings, keyed by conversation URL, written by versions up to 0.4.2 only. Kept so conversations from before the change still restore; never added to | To restore original values you replaced before this key was retired |
 | `pg_identity_vault` | Identity vault entries (stable replacements for recurring identities), including the original values | To produce consistent replacements across pastes, and to restore originals |
@@ -207,6 +284,10 @@ identities and the original values they stand for,
 storing local correction records, and showing the local system-compatibility result. This local
 storage is necessary for those requested extension functions. It is not used for tracking,
 analytics, telemetry, advertising, or remote profiling.
+
+**Files are not stored.** The contents and names of files handled by the experimental document
+review or the Document sanitizer (§6) are not written to any of these keys or to any other
+extension storage.
 
 **Retention:** data remains until **you** delete it. There is no automatic upload and no
 server-side copy. The feedback log is additionally capped at the most recent 1000 entries.

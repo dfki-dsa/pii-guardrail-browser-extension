@@ -13,10 +13,15 @@ import { ClaudeAdapter } from './site-adapters/claude-adapter';
 import { GeminiAdapter } from './site-adapters/gemini-adapter';
 import { GenericAdapter } from './site-adapters/generic-adapter';
 import { PasteInterceptor, type ComposerMatch } from './paste-interceptor';
+import { decidePasteOwner, describePaste } from './paste-coordinator';
+import { FileUploadInterceptor } from './file-upload-interceptor';
+import { FileGuardFlow } from './file-guard-flow';
+import { createModalTurnQueue } from './modal-turn';
 import { sendRuntimeMessageBestEffort } from './runtime-messaging';
 import { shouldShowCriticalLocalAiModal } from './critical-local-ai-modal-status';
 import { ResponseObserver, collectResponseText } from './response-observer';
 import { ConversationFiler } from './conversation-filing';
+import { TabLedger } from './tab-ledger';
 import { findLooseTokenAnchors } from './banner-anchor';
 import {
   observedTokens,
@@ -59,7 +64,6 @@ import {
   saveSessionConversationPairs,
   moveConversationTokens,
   conversationRecordExists,
-  ownedEntries,
   logFeedback,
   type ConversationRecord,
 } from '../shared/storage';
@@ -69,7 +73,11 @@ import {
   type ReplacementMode,
   emptyVaultData,
   loadIdentityVault,
-  saveIdentityVault,
+  cloneVaultData,
+  commitIdentityVaultIfUnchanged,
+  mergeVaultChanges,
+  transactIdentityVault,
+  vaultFingerprint,
   findRecord,
   activeReplacement,
   normalizeKey,
@@ -86,7 +94,7 @@ import {
 import { prepareReviewSpans } from './review-spans';
 import { resolveThreshold } from '../shared/sensitivity-resolver';
 import { CONVERSATION_URL_POLL_MS, LOCAL_AI_ACTIVITY_HEARTBEAT_MS, NO_PII_INDICATOR_MS, RESPONSE_DEBOUNCE_MS, CHIP_FADE_MS } from '../shared/constants';
-import type { PiiSpan, FeedbackEntry, Settings, AllowlistEntry, CancelDetectionBehavior, NerStatus, NerStatusResponse, SystemCompatibilityStatus, SystemCompatibilityStatusResponse } from '../shared/message-types';
+import type { PiiSpan, FeedbackEntry, Settings, AllowlistEntry, BlocklistEntry, CancelDetectionBehavior, NerStatus, NerStatusResponse, SystemCompatibilityStatus, SystemCompatibilityStatusResponse } from '../shared/message-types';
 
 // --- Adapter selection ---
 
@@ -122,14 +130,16 @@ let conversationUrl = normalizeConversationUrl(window.location.href);
 
 /**
  * The tab ledger: replacement tokens this page session emitted into a
- * composer.
+ * composer, with what each stood for at the time.
  *
  * The in-memory map can hold entries restored from storage, and on the "new
  * chat" screen that key is shared with every other tab composing its own
- * first message. Only what this session used is ever filed or persisted —
- * see `ownedEntries`.
+ * first message. Only what this session used is ever filed or persisted.
+ * The map can also drop a token this session emitted, when the vault moves
+ * its identity to another one; the ledger keeps what it meant — see
+ * `TabLedger`.
  */
-const sessionPlaceholders = new Set<string>();
+const sessionPlaceholders = new TabLedger();
 
 /** What storage knows about the conversation on screen. */
 let conversationRecord: ConversationRecord = { tokens: [], originals: {} };
@@ -167,6 +177,18 @@ let lastNerStatus: NerStatus | null = null;
  * out — and only at the moment it matters. See `reportComposerLookup`.
  */
 let composerMatch: ComposerMatch | null = null;
+/**
+ * Set once the main-world observer reports a file picker the upload guard
+ * cannot hold. Only shown while the guard is on; see `refreshPageStatusChip`.
+ */
+let unreviewableFilePickerSeen = false;
+/**
+ * False until the page has been activated: the vault and the conversation
+ * scope are restored. The upload guard lets files through until then: it is
+ * opt-in, and holding every upload to cover the moments before settings load
+ * is the worse trade. See `ensurePageActivated`.
+ */
+let fileGuardReady = false;
 let activityListenersStarted = false;
 let lastActivityHeartbeatAt = 0;
 let releasePasteInterceptor: (() => void) | null = null;
@@ -179,6 +201,33 @@ const pasteInterceptorReady = new Promise<void>((resolve) => {
  * options page or another tab is visible here without a reload).
  */
 let identityVault: IdentityVaultData = emptyVaultData();
+
+/**
+ * One dialog of the extension at a time. A paste review and a file review can
+ * fall due together — a clipboard with text and a file in it — and stacked
+ * dialogs share one keyboard. With nothing else open a dialog takes its turn
+ * synchronously and opens exactly as before; see `modal-turn.ts`.
+ */
+const modalTurns = createModalTurnQueue();
+
+function isModalTurnBusy(): boolean {
+  return modalTurns.isBusy();
+}
+
+function runModalTurn<T>(task: () => Promise<T>): Promise<T> {
+  return modalTurns.run(task);
+}
+
+/**
+ * Counts pastes taken for review. A review that had to wait its turn checks
+ * it before opening: if it has moved, a newer paste owns the message box.
+ */
+let pasteGeneration = 0;
+
+/** Whether attached files are held for review right now. */
+function fileGuardActive(): boolean {
+  return fileGuardReady && !!settings?.enabled && !!settings.fileUploadGuardEnabled;
+}
 
 function reportSupportedPageActivity(visible: boolean, force = false): void {
   if (visible && !settings?.enabled) return;
@@ -256,6 +305,7 @@ function refreshPageStatusChip(): void {
     status: lastSystemStatus,
     nerStatus: lastNerStatus,
     composerMissing: composerMatch === 'none',
+    unreviewableFilePicker: unreviewableFilePickerSeen && fileGuardActive(),
   });
   pageStatusChip.update(reason, reason ? chipReasonMessageForStatus(reason, lastSystemStatus) : undefined);
 }
@@ -443,7 +493,7 @@ async function loadConversationScope(): Promise<void> {
     // from. With it on, the vault owns both.
     entityMap = new EntityMap({
       ...loaded.originals,
-      ...ownedEntries(entityMap.toStored(), sessionPlaceholders),
+      ...sessionPlaceholders.entries(entityMap.toStored()),
     });
   }
   rebuildScope();
@@ -451,7 +501,7 @@ async function loadConversationScope(): Promise<void> {
 
 /** This page session's ledger as `token -> original` pairs. */
 function ledgerEntries(): Record<string, string> {
-  return ownedEntries(entityMap.toStored(), sessionPlaceholders);
+  return sessionPlaceholders.entries(entityMap.toStored());
 }
 
 /**
@@ -480,7 +530,7 @@ function rebuildScope(): void {
  * and a move is worth being sure about.
  */
 const filer = new ConversationFiler({
-  ledger: () => sessionPlaceholders,
+  ledger: () => sessionPlaceholders.tokens(),
   observe: (tokens) =>
     visibleTokens(tokens, readTranscriptText(document.body, adapter.getInputElement())),
   currentUrl: () => conversationUrl,
@@ -789,6 +839,83 @@ function makePreviewResolverFactory(
   };
 }
 
+/** Vault writes this page has started and not yet seen settle. */
+let pendingVaultCommits = 0;
+/** One of them did not reach storage; memory holds records storage lacks. */
+let vaultCommitLost = false;
+
+/**
+ * Follow a vault write to its end.
+ *
+ * While one is under way, storage events about the vault are not adopted:
+ * they can describe a state older than what this page holds in memory, and a
+ * paste arriving then would number its identities from the older state. Once
+ * the last write settles, memory is brought level with storage in one step —
+ * unless a write was lost, in which case memory is the only copy of what the
+ * page's own replacements mean and is kept.
+ */
+function trackVaultCommit<T>(work: Promise<T>, lost: (result: T) => boolean): Promise<T> {
+  pendingVaultCommits += 1;
+  const settle = (failed: boolean): void => {
+    if (failed) vaultCommitLost = true;
+    pendingVaultCommits -= 1;
+    if (pendingVaultCommits > 0) return;
+    const adopt = !vaultCommitLost;
+    vaultCommitLost = false;
+    if (adopt) void adoptStoredVault();
+  };
+  work.then(
+    (result) => settle(lost(result)),
+    () => settle(true),
+  );
+  return work;
+}
+
+async function adoptStoredVault(): Promise<void> {
+  if (!settings?.identityVaultEnabled) return;
+  let stored: IdentityVaultData;
+  try {
+    stored = await loadIdentityVault();
+  } catch {
+    return;
+  }
+  if (pendingVaultCommits > 0 || !settings?.identityVaultEnabled) return;
+  if (vaultFingerprint(stored) === vaultFingerprint(identityVault)) return;
+  identityVault = stored;
+  rebuildScope();
+}
+
+/**
+ * Save what a paste did to the vault, without undoing what anyone else did.
+ *
+ * The paste is already in the message box, so its replacements are fixed.
+ * If storage still holds the vault the paste started from, the paste's vault
+ * is written as it is. If another tab or the options page has written since,
+ * the paste's records and use counts are carried over onto what is stored
+ * now, and that is written instead — and tried again for as long as storage
+ * keeps moving. The one thing never done is to write over it blind.
+ */
+function persistPasteVault(base: IdentityVaultData, mine: IdentityVaultData): void {
+  const baseFingerprint = vaultFingerprint(base);
+  const snapshot = cloneVaultData(mine);
+  void trackVaultCommit(
+    transactIdentityVault<void>((latest) => ({
+      ok: true,
+      vault:
+        vaultFingerprint(latest) === baseFingerprint
+          ? snapshot
+          : mergeVaultChanges(base, snapshot, latest),
+      value: undefined,
+    })),
+    (result) => !result.committed,
+  ).then(
+    (result) => {
+      if (!result.committed) console.error('[PG:content] vault save failed: storage kept changing');
+    },
+    (err) => console.error('[PG:content] vault save failed', err),
+  );
+}
+
 /**
  * Anonymise the approved spans, updating the entity map and — when it is on —
  * the identity vault. Returns the text to put in the message box.
@@ -802,19 +929,20 @@ function anonymizeApproved(originalText: string, approvedSpans: PiiSpan[]): stri
     // records for first-time PII, writes back to storage so
     // subsequent pastes (in any provider, any session) see the
     // same canonical replacements.
+    // Worked on a copy, so the vault this paste started from is still here
+    // to say what the paste changed.
+    const base = identityVault;
     const result = anonymizeWithVault(
       originalText,
       approvedSpans,
-      identityVault,
+      cloneVaultData(base),
       settings.defaultReplacementMode,
       entityMap,
     );
     entityMap = result.entityMap;
     identityVault = result.vaultData;
     // Persist vault asynchronously — paste should not block on it.
-    saveIdentityVault(identityVault).catch((err) =>
-      console.error('[PG:content] vault save failed', err),
-    );
+    persistPasteVault(base, identityVault);
     return result.text;
   }
 
@@ -842,7 +970,7 @@ function recordReplacement(anonymizedText: string): void {
   // "new chat" key those can belong to another tab's draft — and those are
   // not ours to persist or file.
   for (const replacement of emittedTokens(anonymizedText)) {
-    sessionPlaceholders.add(replacement);
+    sessionPlaceholders.note(replacement, entityMap.getOriginal(replacement));
   }
 
   // The ledger just grew, so what may be resolved on this page grew
@@ -863,7 +991,94 @@ function openReviewOverlay(
   outcome: ReviewOutcomeCallbacks,
   context: OverlayContext,
 ): void {
-  const overlay = new ReviewOverlay(
+  // Nothing else is open — always the case with document upload review off:
+  // the pop-up opens here and now, as it always has, and holds the turn until
+  // it has been answered.
+  if (!isModalTurnBusy()) {
+    mountReviewOverlay(originalText, spans, timings, outcome, context, modalTurns.hold());
+    return;
+  }
+
+  // A file review or one of its questions is on screen. This pop-up waits
+  // for it instead of opening on top. If the user pastes again meanwhile,
+  // the newer paste has taken over the message box's held state and this
+  // review has nothing left to act on, so it is not opened at all.
+  const generation = pasteGeneration;
+  void runModalTurn(
+    () =>
+      new Promise<void>((done) => {
+        if (generation !== pasteGeneration) {
+          if (settings?.debug) console.log('[PG:content] Queued review superseded by a newer paste');
+          done();
+          return;
+        }
+        mountReviewOverlay(originalText, spans, timings, outcome, context, done);
+      }),
+  ).catch((error) => console.error('[PG:content] Review pop-up could not be opened', error));
+}
+
+/**
+ * Build and show the pop-up. `release` gives the modal turn back and is
+ * called exactly when the pop-up has been answered — after the follow-up
+ * question a cancel can ask, since that is a dialog too.
+ */
+function mountReviewOverlay(
+  originalText: string,
+  spans: PiiSpan[],
+  timings: Timings,
+  outcome: ReviewOutcomeCallbacks,
+  context: OverlayContext,
+  release: () => void,
+): void {
+  let overlay: ReviewOverlay;
+  try {
+    overlay = buildReviewOverlay(
+      originalText,
+      spans,
+      timings,
+      {
+        onConfirm: (approved) => {
+          try {
+            outcome.onConfirm(approved);
+          } finally {
+            release();
+          }
+        },
+        onPasteOriginal: () => {
+          try {
+            outcome.onPasteOriginal();
+          } finally {
+            release();
+          }
+        },
+        onCancel: () => {
+          let pending: unknown;
+          try {
+            pending = outcome.onCancel();
+          } catch (error) {
+            release();
+            throw error;
+          }
+          void Promise.resolve(pending).then(release, release);
+        },
+      },
+      context,
+    );
+    overlay.show(noticeAnchor());
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
+function buildReviewOverlay(
+  originalText: string,
+  spans: PiiSpan[],
+  timings: Timings,
+  outcome: ReviewOutcomeCallbacks,
+  context: OverlayContext,
+): ReviewOverlay {
+  return new ReviewOverlay(
     originalText,
     spans,
     {
@@ -925,8 +1140,6 @@ function openReviewOverlay(
       : undefined,
     { context, autoMode: isAutoMode(settings) },
   );
-
-  overlay.show(noticeAnchor());
 }
 
 /**
@@ -975,16 +1188,17 @@ function handleDetectedPii(
       interceptor.pasteOriginal(originalText);
     },
 
-    onCancel: () => {
-      void chooseAfterExplicitScanCancel().then((decision) => {
+    // Returned, not fired off: the question a cancel can ask is a dialog of
+    // its own, and the review's modal turn lasts until it is answered.
+    onCancel: () =>
+      chooseAfterExplicitScanCancel().then((decision) => {
         if (decision === 'paste-original') {
           interceptor.pasteOriginal(originalText);
         }
         if (settings.debug) {
           console.log(`[PG:content] Overlay cancelled, ${decision === 'paste-original' ? 'original pasted' : 'nothing pasted'}`);
         }
-      });
-    },
+      }),
   }, 'paste');
 }
 
@@ -1056,6 +1270,7 @@ const interceptor = new PasteInterceptor(adapter, {
   onAnalyzing: () => {
     // A new paste supersedes the last one: its Undo would now be ambiguous
     // about which text it means.
+    pasteGeneration += 1;
     autoMode.dismissNotice();
     scanningIndicator?.stop();
     scanningIndicator = new ScanningIndicator(settings.theme, () => {
@@ -1091,16 +1306,103 @@ const interceptor = new PasteInterceptor(adapter, {
     }
   },
 
-  onExplicitCancelDecision: async () => chooseAfterExplicitScanCancel(),
+  // A dialog like any other: it waits for one that is already open.
+  onExplicitCancelDecision: async () => runModalTurn(() => chooseAfterExplicitScanCancel()),
 
   onComposerLookup: reportComposerLookup,
 }, {
-  waitForReady: () => pasteInterceptorReady,
+  // Settings first, then — when protection is on, at load or later — the
+  // vault and the scope. A paste held while protection is being switched on
+  // without a reload waits for the vault it is about to write to.
+  waitForReady: async () => {
+    await pasteInterceptorReady;
+    await pageActivation?.catch(() => undefined);
+  },
+  // With document upload review off this always answers `text`, and the
+  // paste path is exactly what it was.
+  pasteOwner: (event) => decidePasteOwner(describePaste(event), fileGuardActive()),
 });
 
 // Register synchronously at document_start so page scripts cannot win the
 // capture-phase race while this content script restores local state.
 interceptor.start();
+
+// --- Document upload guard (experimental, ADR-0003) ---
+
+const fileGuardFlow: FileGuardFlow = new FileGuardFlow({
+  interceptor: {
+    reinject: (held, files) => fileUploadInterceptor.reinject(held, files),
+    confirmAttached: (names) => fileUploadInterceptor.confirmAttached(names),
+    endPageDrag: (target) => fileUploadInterceptor.endPageDrag(target),
+  },
+  getSettings: () => settings,
+  updateSettings: async (patch) => {
+    await saveSettings(patch);
+    settings = { ...settings, ...patch };
+  },
+  getVault: () => identityVault,
+  // Straight from storage: what another tab saved while a review was open.
+  loadFreshVault: () => loadIdentityVault(),
+  // Written only if storage still holds the vault the files were rebuilt on.
+  // When it does not, the flow is told what storage holds and rebuilds.
+  commitVault: (vault, expectedBase) =>
+    trackVaultCommit(
+      commitIdentityVaultIfUnchanged(vault, expectedBase ?? identityVault).then((result) => {
+        if (result.committed) identityVault = result.vault;
+        return result;
+      }),
+      () => false,
+    ),
+  withModalTurn: runModalTurn,
+  getEntityMap: () => entityMap,
+  commitEntityMap: (next) => {
+    entityMap = next;
+  },
+  recordTokens: (tokens) => {
+    // The same bookkeeping as after a paste: what this session put on the
+    // page joins the tab ledger, the scope grows, and the tokens are filed.
+    for (const token of tokens) sessionPlaceholders.note(token, entityMap.getOriginal(token));
+    rebuildScope();
+    void recordEmittedTokens();
+  },
+  emittedOriginal: (token) => sessionPlaceholders.original(token),
+  getAdaptiveThresholds: () => adaptiveThresholds,
+  addToAllowlist: (text) => {
+    if (findConflictingPattern(text, settings.blocklist)) return;
+    const entry: AllowlistEntry = { pattern: text, scope: 'any', addedAt: Date.now(), source: 'detection' };
+    const updated = [...settings.allowlist, entry];
+    settings = { ...settings, allowlist: updated };
+    void saveSettings({ allowlist: updated });
+  },
+  addToBlocklist: (text, entityType) => {
+    if (findConflictingPattern(text, settings.allowlist)) return;
+    const entry: BlocklistEntry = { pattern: text, scope: entityType, addedAt: Date.now(), source: 'manual' };
+    const updated = [...settings.blocklist, entry];
+    settings = { ...settings, blocklist: updated };
+    void saveSettings({ blocklist: updated });
+  },
+});
+
+const fileUploadInterceptor: FileUploadInterceptor = new FileUploadInterceptor({
+  adapter,
+  isActive: fileGuardActive,
+  onHeld: (held) => void fileGuardFlow.handle(held),
+});
+
+// Registered synchronously as well, and after the paste interceptor: for a
+// clipboard that carries files and text, the text path decides first.
+fileUploadInterceptor.start();
+
+// The main-world observer reports pickers no isolated-world listener can see.
+// The message carries no file data, only that such a picker was opened.
+window.addEventListener('message', (event: MessageEvent) => {
+  if (event.source !== window) return;
+  const data = event.data as { source?: unknown; kind?: unknown } | null;
+  if (data?.source !== 'pg-file-picker-observe' || data.kind !== 'UNREVIEWABLE_FILE_PICKER') return;
+  if (unreviewableFilePickerSeen) return;
+  unreviewableFilePickerSeen = true;
+  refreshPageStatusChip();
+});
 
 // --- Response observer with de-anonymization banners ---
 
@@ -1165,6 +1467,13 @@ function applySettings(raw: unknown, how: string): void {
   settings = next;
   interceptor.setEnabled(settings.enabled);
   dismissNoticeIfAutoModeLeft();
+  // A page that loaded with protection off has restored nothing yet. Switching
+  // protection on has to finish that work here, or paste review comes back
+  // while file review, the vault and the reveal banners stay off until reload.
+  if (settings.enabled) void ensurePageActivated().catch(reportActivationFailure);
+  // Turning document upload review on or off changes whether an
+  // unreviewable file picker is worth a warning.
+  refreshPageStatusChip();
   if (vaultToggled) void reloadVaultAndScope();
   clipboardInterceptor.setTheme(settings.theme);
   clipboardInterceptor.setEnabled(settings.enabled && settings.clipboardInterceptEnabled);
@@ -1186,6 +1495,10 @@ async function init(): Promise<void> {
   settings = await loadSettings();
   interceptor.setEnabled(settings.enabled);
 
+  // Registered whether or not protection is on: a settings change written to
+  // storage is one of the two ways this page learns it has been switched on.
+  watchStorage();
+
   if (!settings.enabled) {
     releasePasteInterceptor?.();
     releasePasteInterceptor = null;
@@ -1195,6 +1508,71 @@ async function init(): Promise<void> {
     return;
   }
 
+  await ensurePageActivated();
+}
+
+/**
+ * The one run of `activatePage`, or null while protection has never been on
+ * for this page.
+ */
+let pageActivation: Promise<void> | null = null;
+
+/**
+ * Bring the page fully to life, once: status chip, adaptive thresholds, the
+ * identity vault, the conversation scope, the observers and the upload guard.
+ *
+ * Called from `init` when the page loads with protection on, and from
+ * `applySettings` when protection is switched on later. Every caller gets the
+ * same promise, so two settings events arriving together cannot start the
+ * observers twice.
+ */
+function ensurePageActivated(): Promise<void> {
+  pageActivation ??= activatePage();
+  return pageActivation;
+}
+
+/**
+ * React to changes made elsewhere (popup, options page, other tabs).
+ *
+ * Without the vault half, a user editing the synthetic value of "John Doe" in
+ * the options page would still see the old value applied to subsequent pastes
+ * in this tab until reload.
+ */
+function watchStorage(): void {
+  if (typeof chrome === 'undefined' || !chrome.storage?.onChanged) return;
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== 'local') return;
+    // A page that has never been activated holds no vault and shows no chip;
+    // activation reads both fresh when it happens.
+    const activated = pageActivation !== null;
+    // While a write of this page's own is under way the event may describe
+    // an older vault than the one in memory; `trackVaultCommit` catches up
+    // with storage when the write settles.
+    if (activated && changes['pg_identity_vault'] && pendingVaultCommits === 0) {
+      const next = changes['pg_identity_vault'].newValue;
+      if (next && Array.isArray(next.records)) {
+        identityVault = next;
+        rebuildScope();
+        if (settings.debug) {
+          console.log('[PG:content] Vault reloaded from storage event');
+        }
+      }
+    }
+    if (changes['pg_settings']?.newValue) {
+      applySettings(changes['pg_settings'].newValue, 'reloaded from storage event');
+    }
+    if (activated && changes[SYSTEM_CHECK_STORAGE_KEY]) {
+      // System-check storage updates carry the freshest tier, localAiState,
+      // and modal pending/dismissed flags. Re-derive the chip without
+      // sending another message to the background.
+      const next = changes[SYSTEM_CHECK_STORAGE_KEY].newValue as SystemCompatibilityStatus | undefined;
+      lastSystemStatus = next ?? null;
+      refreshPageStatusChip();
+    }
+  });
+}
+
+async function activatePage(): Promise<void> {
   await waitForDocumentBody();
   await maybeShowCriticalLocalAiModal();
 
@@ -1214,36 +1592,9 @@ async function init(): Promise<void> {
   releasePasteInterceptor?.();
   releasePasteInterceptor = null;
 
-  // React to vault edits made elsewhere (options page, other tabs).
-  // Without this, a user editing the synthetic value of "John Doe" in the
-  // options page would still see the old value applied to subsequent
-  // pastes in this tab until reload.
-  if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
-    chrome.storage.onChanged.addListener((changes, areaName) => {
-      if (areaName !== 'local') return;
-      if (changes['pg_identity_vault']) {
-        const next = changes['pg_identity_vault'].newValue;
-        if (next && Array.isArray(next.records)) {
-          identityVault = next;
-          rebuildScope();
-          if (settings.debug) {
-            console.log('[PG:content] Vault reloaded from storage event');
-          }
-        }
-      }
-      if (changes['pg_settings']?.newValue) {
-        applySettings(changes['pg_settings'].newValue, 'reloaded from storage event');
-      }
-      if (changes[SYSTEM_CHECK_STORAGE_KEY]) {
-        // System-check storage updates carry the freshest tier, localAiState,
-        // and modal pending/dismissed flags. Re-derive the chip without
-        // sending another message to the background.
-        const next = changes[SYSTEM_CHECK_STORAGE_KEY].newValue as SystemCompatibilityStatus | undefined;
-        lastSystemStatus = next ?? null;
-        refreshPageStatusChip();
-      }
-    });
-  }
+  // The vault and the scope the upload guard writes to are in place.
+  fileGuardReady = true;
+  refreshPageStatusChip();
 
   // Start observation and clipboard restoration after the DOM is available.
   startSupportedPageActivityHeartbeat();
@@ -1251,7 +1602,9 @@ async function init(): Promise<void> {
   watchTranscript();
   responseObserver.start();
   clipboardInterceptor.setTheme(settings.theme);
-  clipboardInterceptor.setEnabled(settings.clipboardInterceptEnabled);
+  // Read again rather than assumed: protection may have been switched off
+  // while the vault and the scope were loading.
+  clipboardInterceptor.setEnabled(settings.enabled && settings.clipboardInterceptEnabled);
   clipboardInterceptor.start();
 
   if (settings.debug) {
@@ -1262,7 +1615,9 @@ async function init(): Promise<void> {
   }
 }
 
-void init().catch((error) => {
+void init().catch(reportActivationFailure);
+
+function reportActivationFailure(error: unknown): void {
   // Do not leave an initial paste held if local state restoration fails.
   // Disabling the interceptor restores the user's original paste through the
   // guarded handoff rather than silently dropping it.
@@ -1271,12 +1626,12 @@ void init().catch((error) => {
   releasePasteInterceptor = null;
 
   // Report unconditionally — NOT behind `settings.debug`. Reaching here means
-  // paste review is off for the rest of this page's lifetime: there is no
-  // retry, and neither recovery listener can help (`chrome.storage.onChanged`
-  // is registered further down `init` and so was never reached, and a
-  // `SETTINGS_UPDATED` message cannot arrive if the runtime context is what
-  // failed). A privacy tool that has stopped reviewing pastes must say so
-  // rather than let the user keep pasting while believing they are covered.
+  // paste review is off for the rest of this page's lifetime: activation runs
+  // once and is not retried, so a later settings event lands here again
+  // rather than starting it over, and none can arrive at all if the runtime
+  // context is what failed. A privacy tool that has stopped reviewing pastes
+  // must say so rather than let the user keep pasting while believing they
+  // are covered.
   console.error(
     '[PG:content] Initialization failed — paste review is OFF for this page. '
       + 'Reload the page to retry.',
@@ -1289,4 +1644,4 @@ void init().catch((error) => {
       INIT_FAILURE_INDICATOR_MS,
     );
   });
-});
+}

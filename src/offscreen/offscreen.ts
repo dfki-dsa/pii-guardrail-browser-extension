@@ -77,12 +77,12 @@ chrome.runtime.onMessage.addListener(
     activeDetections.set(requestId, abortController);
 
     detectWithExternalNer(text, config, abortController.signal)
-      .then(({ spans, nerMs }) => {
+      .then(({ spans, nerMs, nerParticipated }) => {
         activeDetections.delete(requestId);
         const totalMs = Math.round(performance.now() - startTime);
         const response: PiiResultResponse = {
           type: 'PII_RESULT',
-          payload: { requestId, spans, timings: { totalMs, nerMs } },
+          payload: { requestId, spans, timings: { totalMs, nerMs }, nerParticipated },
         };
         sendResponse(response);
       })
@@ -94,10 +94,19 @@ chrome.runtime.onMessage.addListener(
         }
 
         console.error('[PG:offscreen] Detection error:', err);
-        sendResponse({
+        // `spans: []` keeps the paste path as it was. `error` is what lets the
+        // file flow tell a failed scan from a clean one.
+        const failure: PiiResultResponse = {
           type: 'PII_RESULT',
-          payload: { requestId, spans: [], timings: { totalMs: 0 } },
-        });
+          payload: {
+            requestId,
+            spans: [],
+            timings: { totalMs: 0 },
+            error: err instanceof Error ? err.message : String(err),
+            nerParticipated: false,
+          },
+        };
+        sendResponse(failure);
       });
 
     return true; // keep channel open for async response
