@@ -920,6 +920,57 @@ describe('FileUploadInterceptor', () => {
       expect(onZone).not.toHaveBeenCalled();
     });
 
+    test('a drop zone inside an open shadow root is sent its leave, not only the host', () => {
+      const host = document.createElement('div');
+      document.body.append(host);
+      const root = host.attachShadow({ mode: 'open' });
+      const zone = document.createElement('div');
+      root.append(zone);
+
+      // A page that draws its drop zone from listeners inside the root.
+      let depth = 0;
+      zone.addEventListener('dragenter', () => void (depth += 1));
+      zone.addEventListener('dragleave', () => void (depth -= 1));
+
+      dragEvent('dragenter', zone);
+      dragEvent('drop', zone, [csvFile]);
+
+      expect(held).toHaveLength(1);
+      expect(depth).toBe(1);
+
+      interceptor.endPageDrag(held[0].eventTarget);
+
+      expect(depth).toBe(0);
+    });
+
+    test('an enter and its leave inside a shadow root cancel out', () => {
+      const page = countingPage();
+      const host = document.createElement('div');
+      document.body.append(host);
+      const root = host.attachShadow({ mode: 'open' });
+      const first = document.createElement('div');
+      const second = document.createElement('div');
+      root.append(first, second);
+
+      // Both have the host as `target` seen from the window; only the
+      // composed path tells them apart.
+      dragEvent('dragenter', first);
+      dragEvent('dragenter', second);
+      dragEvent('dragleave', first);
+      dragEvent('drop', second, [csvFile]);
+      const onFirst = jest.fn();
+      const onSecond = jest.fn();
+      first.addEventListener('dragleave', onFirst);
+      second.addEventListener('dragleave', onSecond);
+
+      interceptor.endPageDrag(held[0].eventTarget);
+
+      expect(onFirst).not.toHaveBeenCalled();
+      expect(onSecond).toHaveBeenCalledTimes(1);
+      expect(page.depth()).toBe(0);
+      page.stop();
+    });
+
     test('the leaves are not themselves counted as part of a drag', () => {
       const page = countingPage();
       const zone = document.createElement('div');

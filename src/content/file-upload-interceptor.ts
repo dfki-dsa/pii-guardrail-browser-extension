@@ -217,14 +217,21 @@ export class FileUploadInterceptor {
   }
 
   // The leaves this guard sends itself are not counted.
+  //
+  // The element is read from the composed path. Seen from `window`, an enter
+  // inside an open shadow root has the root's host as its `target`, and a
+  // leave sent to the host later never reaches a drop zone listening inside
+  // the root. The first entry of the path is the element the page's own
+  // listener saw, which is where the leave it is owed has to go.
   private trackDragEnter = (event: DragEvent): void => {
-    if (isReinjecting() || !event.target) return;
-    this.enteredTargets.push(event.target);
+    if (isReinjecting()) return;
+    const target = composedTarget(event);
+    if (target) this.enteredTargets.push(target);
   };
 
   private trackDragLeave = (event: DragEvent): void => {
     if (isReinjecting()) return;
-    const index = this.enteredTargets.lastIndexOf(event.target as EventTarget);
+    const index = this.enteredTargets.lastIndexOf(composedTarget(event) as EventTarget);
     // A leave with no enter of its own still matches one: counting sites
     // count it.
     if (index >= 0) this.enteredTargets.splice(index, 1);
