@@ -132,16 +132,23 @@ interface ClashedFile {
   tokens: string[];
 }
 
+/** A rebuilt file that may go to the page, and what it would put there. */
+interface RebuiltFile {
+  entry: ApprovedFile;
+  file: File;
+  replacedCount: number;
+  /** Each replacement in the file, with the value it stands for. */
+  meanings: Map<string, string>;
+}
+
 /** One attempt at rebuilding the approved files of an action. */
 interface FileRebuild {
   /** The vault with this attempt's records in it; undefined with the vault off. */
   vault: IdentityVaultData | undefined;
   entityMap: EntityMap;
-  outputs: Array<{ order: number; file: File }>;
+  outputs: RebuiltFile[];
   failed: Array<{ entry: ApprovedFile; reason: string }>;
   clashed: ClashedFile[];
-  replacedCount: number;
-  tokens: Set<string>;
 }
 
 /** How often the files are rebuilt on a newer vault before giving up. */
@@ -452,21 +459,39 @@ export class FileGuardFlow {
         return;
       }
 
-      if (committed.outputs.length > 0) {
+      // The clash check ran before the save, and the save waited on storage.
+      // A paste confirmed in that time numbered its identities from the vault
+      // this page held then, so it can have put a token into the page that
+      // the save has just given to a value in one of these files. The check
+      // is made again on the page as it is now, and nothing waits between it
+      // and the mappings going into the live map.
+      const cleared: RebuiltFile[] = [];
+      for (const output of committed.outputs) {
+        const clashing = this.clashingTokens(output.meanings);
+        if (clashing.length > 0) committed.clashed.push({ entry: output.entry, file: output.file, tokens: clashing });
+        else cleared.push(output);
+      }
+
+      if (cleared.length > 0) {
         // The rebuild worked on a copy of the conversation map taken before
         // the vault was saved. A paste confirmed during that save, or a
-        // conversation loaded, changed the live map since: the file's
-        // mappings are added to it rather than the old copy put back.
+        // conversation loaded, changed the live map since: the mappings of
+        // the files that are going to the page are added to it, rather than
+        // the old copy put back. A file held back adds nothing.
+        const mappings: Record<string, string> = {};
+        for (const output of cleared) {
+          for (const [token, original] of output.meanings) mappings[token] = original;
+        }
         const live = this.deps.getEntityMap();
-        live.adoptMissing(committed.entityMap);
+        live.adoptMissing(new EntityMap(mappings));
         this.deps.commitEntityMap(live);
       }
-      for (const output of committed.outputs) {
-        outcome.upload.push({ order: output.order, file: output.file });
+      for (const output of cleared) {
+        outcome.upload.push({ order: output.entry.order, file: output.file });
         outcome.sanitized.push(output.file);
+        outcome.replacedCount += output.replacedCount;
+        for (const token of output.meanings.keys()) outcome.tokens.add(token);
       }
-      outcome.replacedCount += committed.replacedCount;
-      for (const token of committed.tokens) outcome.tokens.add(token);
 
       // Asked only now, with the vault saved: a dialog left open between the
       // read and the save would be the stale snapshot all over again.
@@ -497,8 +522,6 @@ export class FileGuardFlow {
       outputs: [],
       failed: [],
       clashed: [],
-      replacedCount: 0,
-      tokens: new Set(),
     };
 
     for (const entry of approved) {
@@ -514,7 +537,8 @@ export class FileGuardFlow {
         continue;
       }
 
-      const clashing = this.clashingTokens(sanitized);
+      const meanings = this.tokenMeanings(sanitized);
+      const clashing = this.clashingTokens(meanings);
       if (clashing.length > 0) {
         // The file is right by the vault and wrong for this page. Its records
         // stay in the vault, so the copy offered for saving can be restored;
@@ -528,11 +552,30 @@ export class FileGuardFlow {
       // Adopt the copies this file worked on.
       if (sanitized.vault) rebuild.vault = sanitized.vault;
       rebuild.entityMap = sanitized.entityMap;
-      rebuild.outputs.push({ order: entry.order, file: toOutputFile(entry.prepared, sanitized) });
-      rebuild.replacedCount += sanitized.replacedCount;
-      for (const token of sanitized.tokens) rebuild.tokens.add(token);
+      rebuild.outputs.push({
+        entry,
+        file: toOutputFile(entry.prepared, sanitized),
+        replacedCount: sanitized.replacedCount,
+        meanings,
+      });
     }
     return rebuild;
+  }
+
+  /**
+   * What each replacement in a rebuilt file stands for. The vault says what
+   * the file means by a token; without a vault the file's own map does.
+   */
+  private tokenMeanings(sanitized: Extract<ReturnType<typeof sanitizePreparedFile>, { ok: true }>): Map<string, string> {
+    const meanings = new Map<string, string>();
+    for (const token of sanitized.tokens) {
+      const record = sanitized.vault?.records.find(
+        (candidate) => candidate.placeholder === token || candidate.syntheticValue === token,
+      );
+      const meaning = record?.originalText ?? sanitized.entityMap.getOriginal(token);
+      if (meaning !== undefined) meanings.set(token, meaning);
+    }
+    return meanings;
   }
 
   /**
@@ -546,19 +589,14 @@ export class FileGuardFlow {
    * vault. On this page the token would stand for two values at once, and
    * whichever the page kept, a reply about one of them would be restored to
    * the other.
+   *
+   * Asked of the page as it is at the moment of the call: once when a file is
+   * rebuilt, and again after the vault save, during which a paste can land.
    */
-  private clashingTokens(sanitized: Extract<ReturnType<typeof sanitizePreparedFile>, { ok: true }>): string[] {
+  private clashingTokens(meanings: ReadonlyMap<string, string>): string[] {
     const live = this.deps.getEntityMap();
     const clashing: string[] = [];
-    for (const token of sanitized.tokens) {
-      // The vault says what the file means by a token; without a vault the
-      // file's own map does.
-      const record = sanitized.vault?.records.find(
-        (candidate) => candidate.placeholder === token || candidate.syntheticValue === token,
-      );
-      const meaning = record?.originalText ?? sanitized.entityMap.getOriginal(token);
-      if (meaning === undefined) continue;
-
+    for (const [token, meaning] of meanings) {
       const key = normalizeKey(meaning);
       const here = [this.deps.emittedOriginal?.(token), live.getOriginal(token)];
       if (here.some((original) => original !== undefined && normalizeKey(original) !== key)) {

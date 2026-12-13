@@ -851,6 +851,112 @@ describe('FileGuardFlow', () => {
       expect(h.entityMap.getOriginal('[EMAIL_1]')).toBe(OURS);
     });
 
+    describe('made by a paste confirmed while the vault was being saved', () => {
+      const PASTED = 'pasted.meanwhile@example.com';
+      const FILED = 'reviewed.file@example.com';
+
+      function emptyVaultHarness(depsPatch: Partial<FileGuardFlowDeps> = {}): Harness {
+        const h = harness({}, depsPatch);
+        h.detect.mockImplementation(async (text) => ({ spans: emailSpans(text), nerParticipated: true }));
+        return h;
+      }
+
+      test('the paste took the token the save gave the file: the file is held back', async () => {
+        const h = emptyVaultHarness();
+        h.commitVault.mockImplementationOnce(async (vault: IdentityVaultData) => {
+          // The paste numbered its address from the vault this page held
+          // before the save: `[EMAIL_1]`, the number the file was given too.
+          h.entityMap.addExternal('[EMAIL_1]', PASTED);
+          h.vault = vault;
+        });
+        const createObjectURL = stubDownloads();
+
+        const done = h.hold([makeFile('a.txt', `Write to ${FILED}.`)]);
+        await click(REVIEW, 'pg-file-confirm-btn');
+        await until(() => shadowOf(DIALOG) !== null, 'the clash dialog');
+        expect(shadowOf(DIALOG)!.textContent).toContain('Affected: [EMAIL_1].');
+        await click(DIALOG, 'pg-file-dialog-save-copy');
+        await done;
+
+        expect(h.commitVault).toHaveBeenCalledTimes(1);
+        expect(h.reinject).not.toHaveBeenCalled();
+        expect(h.recordTokens).not.toHaveBeenCalled();
+        // The pasted text keeps its meaning; the file's is not mixed into it.
+        expect(h.entityMap.toStored()).toEqual({ '[EMAIL_1]': PASTED });
+        expect(h.entityMap.getPlaceholder(FILED)).toBeUndefined();
+        // The copy is right by the vault that was saved.
+        expect(createObjectURL).toHaveBeenCalledTimes(1);
+        const saved = (createObjectURL.mock.calls[0] as unknown as [File])[0];
+        expect(await readText(saved)).toBe('Write to [EMAIL_1].');
+        expect(h.vault.records.map((record) => [record.placeholder, record.originalText])).toEqual([
+          ['[EMAIL_1]', FILED],
+        ]);
+      });
+
+      test('known to the tab ledger alone: still held back', async () => {
+        let pasted = false;
+        const h = emptyVaultHarness({
+          emittedOriginal: (token) => (pasted && token === '[EMAIL_1]' ? PASTED : undefined),
+        });
+        h.commitVault.mockImplementationOnce(async (vault: IdentityVaultData) => {
+          pasted = true;
+          h.vault = vault;
+        });
+
+        const done = h.hold([makeFile('a.txt', `Write to ${FILED}.`)]);
+        await click(REVIEW, 'pg-file-confirm-btn');
+        await click(DIALOG, 'pg-file-dialog-cancel');
+        await done;
+
+        expect(h.reinject).not.toHaveBeenCalled();
+        expect(h.recordTokens).not.toHaveBeenCalled();
+        expect(h.entityMap.toStored()).toEqual({});
+      });
+
+      test('only the file the paste clashes with is held back', async () => {
+        const h = emptyVaultHarness();
+        h.commitVault.mockImplementationOnce(async (vault: IdentityVaultData) => {
+          h.entityMap.addExternal('[EMAIL_2]', PASTED);
+          h.vault = vault;
+        });
+
+        const done = h.hold([makeFile('a.txt', 'Write to first@example.com.'), makeFile('b.txt', 'Copy second@example.com.')]);
+        await until(() => (shadowOf(REVIEW)?.textContent ?? '').includes('File 1 of 2'), 'the first review');
+        await click(REVIEW, 'pg-file-confirm-btn');
+        await until(() => (shadowOf(REVIEW)?.textContent ?? '').includes('File 2 of 2'), 'the second review');
+        await click(REVIEW, 'pg-file-confirm-btn');
+        await click(DIALOG, 'pg-file-dialog-cancel');
+        await done;
+
+        expect(h.reinject).toHaveBeenCalledTimes(1);
+        const [, files] = h.reinject.mock.calls[0];
+        expect(files.map((file) => file.name)).toEqual(['a.txt']);
+        expect(h.recordTokens).toHaveBeenCalledWith(['[EMAIL_1]']);
+        expect(h.entityMap.toStored()).toEqual({
+          '[EMAIL_1]': 'first@example.com',
+          '[EMAIL_2]': PASTED,
+        });
+        expect(noticeText()).toContain('1 item(s) replaced in a.txt');
+        expect(noticeText()).toContain('b.txt not uploaded');
+      });
+
+      test('a paste that took another token changes nothing', async () => {
+        const h = emptyVaultHarness();
+        h.commitVault.mockImplementationOnce(async (vault: IdentityVaultData) => {
+          h.entityMap.addExternal('[PERSON_1]', 'Jane');
+          h.vault = vault;
+        });
+
+        const done = h.hold([makeFile('a.txt', `Write to ${FILED}.`)]);
+        await click(REVIEW, 'pg-file-confirm-btn');
+        await done;
+
+        expect(h.reinject).toHaveBeenCalledTimes(1);
+        expect(h.recordTokens).toHaveBeenCalledWith(['[EMAIL_1]']);
+        expect(h.entityMap.toStored()).toEqual({ '[PERSON_1]': 'Jane', '[EMAIL_1]': FILED });
+      });
+    });
+
     test('the same value under the same token is no clash, whatever its case', async () => {
       const h = clashHarness({ emittedOriginal: (token) => (token === '[EMAIL_1]' ? THEIRS : undefined) });
       h.entityMap = new EntityMap({ '[EMAIL_1]': THEIRS });
