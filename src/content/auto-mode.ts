@@ -29,6 +29,7 @@ import {
 import { CHIP_FADE_MS, NO_PII_INDICATOR_MS } from '../shared/constants';
 import type { PiiSpan, ThemeSetting } from '../shared/message-types';
 import { selectDefaultApproved } from '../shared/review-defaults';
+import { PASTE_CLASH_LEFT_AS_IS, PASTE_CLASH_NOTHING_PASTED, PASTE_CLASH_VISIBLE_MS } from './token-clash-copy';
 
 /** What the review pop-up decides about the paste itself. */
 export type ReviewOutcomeCallbacks = Pick<
@@ -52,8 +53,12 @@ export interface AutoModeDeps {
   theme: () => ThemeSetting;
   /** The threshold the review pop-up would hold `span` to. */
   thresholdFor: (span: PiiSpan) => number;
-  /** Anonymise the approved spans; returns the text for the message box. */
-  anonymize: (originalText: string, approved: PiiSpan[]) => string;
+  /**
+   * Anonymise the approved spans; returns the text for the message box.
+   * Null when a replacement would clash with what this tab already uses the
+   * same token for: nothing was changed, and nothing may go into the page.
+   */
+  anonymize: (originalText: string, approved: PiiSpan[]) => string | null;
   /** The replacement tokens of this session that appear in `text`. */
   tokensIn: (text: string) => string[];
   /** Note that `anonymizedText` went into the page (ledger, scope, filing). */
@@ -112,6 +117,11 @@ export class AutoModeController {
     const approved = selectDefaultApproved(spans, this.deps.thresholdFor);
     const replaced = approved.length;
     const inserted = replaced > 0 ? this.deps.anonymize(originalText, approved) : originalText;
+    if (inserted === null) {
+      // Held back, and said so: the original is not put in without being asked for.
+      this.deps.indicate(PASTE_CLASH_NOTHING_PASTED, PASTE_CLASH_VISIBLE_MS);
+      return;
+    }
 
     const landed = this.deps.composer.insert(inserted);
     if (replaced > 0) {
@@ -245,6 +255,10 @@ export class AutoModeController {
           }
 
           const anonymizedText = this.deps.anonymize(originalText, approvedSpans);
+          if (anonymizedText === null) {
+            indicate(PASTE_CLASH_LEFT_AS_IS, PASTE_CLASH_VISIBLE_MS);
+            return;
+          }
           void composer
             .replaceInserted(inserted, anonymizedText)
             .catch(() => false)

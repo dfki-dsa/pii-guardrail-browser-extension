@@ -12,6 +12,7 @@
  */
 
 import type { FileUploadInterceptor, HeldUpload } from './file-upload-interceptor';
+import { clashingTokens } from './token-clash';
 import { EntityMap } from '../shared/entity-map';
 import {
   MAX_FILE_GUARD_FILES,
@@ -31,7 +32,7 @@ import {
   type PreparedFile,
   type SanitizeContext,
 } from '../shared/file-review/file-pipeline';
-import { normalizeKey, type IdentityVaultData } from '../shared/identity-vault';
+import type { IdentityVaultData } from '../shared/identity-vault';
 import type { EntityType, Settings, UnsupportedFileBehavior } from '../shared/message-types';
 import {
   downloadFile,
@@ -595,15 +596,7 @@ export class FileGuardFlow {
    */
   private clashingTokens(meanings: ReadonlyMap<string, string>): string[] {
     const live = this.deps.getEntityMap();
-    const clashing: string[] = [];
-    for (const [token, meaning] of meanings) {
-      const key = normalizeKey(meaning);
-      const here = [this.deps.emittedOriginal?.(token), live.getOriginal(token)];
-      if (here.some((original) => original !== undefined && normalizeKey(original) !== key)) {
-        clashing.push(token);
-      }
-    }
-    return clashing;
+    return clashingTokens(meanings, (token) => [this.deps.emittedOriginal?.(token), live.getOriginal(token)]);
   }
 
   /**

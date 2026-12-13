@@ -22,6 +22,8 @@ import { shouldShowCriticalLocalAiModal } from './critical-local-ai-modal-status
 import { ResponseObserver, collectResponseText } from './response-observer';
 import { ConversationFiler } from './conversation-filing';
 import { TabLedger } from './tab-ledger';
+import { clashingTokens, vaultReplacementMeanings } from './token-clash';
+import { PASTE_CLASH_NOTHING_PASTED, PASTE_CLASH_VISIBLE_MS } from './token-clash-copy';
 import { findLooseTokenAnchors } from './banner-anchor';
 import {
   observedTokens,
@@ -920,11 +922,31 @@ function persistPasteVault(base: IdentityVaultData, mine: IdentityVaultData): vo
  * Anonymise the approved spans, updating the entity map and — when it is on —
  * the identity vault. Returns the text to put in the message box.
  *
+ * Returns null, and changes nothing, when a replacement would clash: the
+ * vault's token for one of the values is one this tab already put into the
+ * page for a different value (see `token-clash.ts`). The caller pastes
+ * nothing and says so.
+ *
  * Shared by the review pop-up and automatic replacement so the two cannot
  * disagree about what a replacement is.
  */
-function anonymizeApproved(originalText: string, approvedSpans: PiiSpan[]): string {
+function anonymizeApproved(originalText: string, approvedSpans: PiiSpan[]): string | null {
   if (settings.identityVaultEnabled) {
+    // Asked before anything is touched: the map and the ledger below are
+    // overwritten by a paste, and what the page's earlier text meant would
+    // be gone with them. The ledger alone is asked. It is what this session
+    // put into the page; the map can also hold a meaning left from a
+    // conversation the tab has since moved on from, which a paste is right
+    // to replace.
+    const clashing = clashingTokens(
+      vaultReplacementMeanings(originalText, approvedSpans, identityVault, settings.defaultReplacementMode),
+      (token) => [sessionPlaceholders.original(token)],
+    );
+    if (clashing.length > 0) {
+      if (settings.debug) console.log(`[PG:content] Paste held back: ${clashing.length} replacement clash(es)`);
+      return null;
+    }
+
     // Vault path — looks up existing identities, creates new
     // records for first-time PII, writes back to storage so
     // subsequent pastes (in any provider, any session) see the
@@ -1174,6 +1196,10 @@ function handleDetectedPii(
       }
 
       const anonymizedText = anonymizeApproved(originalText, approvedSpans);
+      if (anonymizedText === null) {
+        showIndicator(PASTE_CLASH_NOTHING_PASTED, PASTE_CLASH_VISIBLE_MS);
+        return;
+      }
       interceptor.pasteAnonymized(anonymizedText);
       recordReplacement(anonymizedText);
 
