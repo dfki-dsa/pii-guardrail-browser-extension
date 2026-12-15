@@ -1018,6 +1018,7 @@ function transformerItemToSpan(
   item: TokenClassificationItem,
   searchFrom: number,
   modelKey: NerModelKey,
+  getOffsets: () => TextOffsetMapper,
   enabledTypes?: ReadonlySet<EntityType>
 ): { span: PiiSpan | null; nextSearchFrom: number } | null {
   const rawLabel = item.entity_group ?? item.entity;
@@ -1032,8 +1033,9 @@ function transformerItemToSpan(
     return { span: null, nextSearchFrom: range.end };
   }
 
-  const start = byteLength(text.slice(0, range.start));
-  const end = byteLength(text.slice(0, range.end));
+  const offsets = getOffsets();
+  const start = offsets.stringIndexToByteOffset(range.start);
+  const end = offsets.stringIndexToByteOffset(range.end);
   return {
     span: {
       start,
@@ -1383,9 +1385,18 @@ export function transformerOutputToSpans(
 ): PiiSpan[] {
   const spans: PiiSpan[] = [];
   let searchFrom = 0;
+  let offsets: TextOffsetMapper | undefined;
+  const getOffsets = (): TextOffsetMapper => (offsets ??= createTextOffsetMapper(text));
 
   for (const item of output) {
-    const converted = transformerItemToSpan(text, item, searchFrom, modelKey, enabledTypes);
+    const converted = transformerItemToSpan(
+      text,
+      item,
+      searchFrom,
+      modelKey,
+      getOffsets,
+      enabledTypes
+    );
     if (!converted) continue;
 
     if (converted.span) spans.push(converted.span);
@@ -1394,10 +1405,10 @@ export function transformerOutputToSpans(
 
   if (spans.length === 0) return [];
 
-  const offsets = createTextOffsetMapper(text);
+  const resolvedOffsets = getOffsets();
   const sorted = spans.sort((a, b) => a.start - b.start);
-  return mergeAdjacentNerFragments(offsets, sorted).map((span) =>
-    expandSpanToTokenBoundaries(text, offsets, span)
+  return mergeAdjacentNerFragments(resolvedOffsets, sorted).map((span) =>
+    expandSpanToTokenBoundaries(text, resolvedOffsets, span)
   );
 }
 
