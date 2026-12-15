@@ -135,7 +135,7 @@ A file uploaded this way goes to the site exactly as it is. The extension says i
 
 ### When The File Could Not Be Attached
 
-After the review, Privacy Guardrail hands the file to the page through the page's own upload control and then looks for the file's name on the page.
+After the review, Privacy Guardrail hands the file to the page through the page's own upload control, or on Gemini by pasting it into the chat input field, and then looks for the file's name on the page.
 
 - If it cannot tell which upload control to use, nothing is uploaded and you are offered **Save sanitized copy**. Attach the saved copy yourself.
 - If it handed the file over but cannot see the name on the page, it says it could not confirm the attachment and offers **Save sanitized copy**. Check the page before sending. It does not try a second time, because a second attempt after a first that worked would attach the file twice.

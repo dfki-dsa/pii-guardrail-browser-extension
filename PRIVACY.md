@@ -6,9 +6,10 @@ Regulation (GDPR).
 
 Privacy Guardrail is a public-beta Chrome extension that helps you **detect, review, mark,
 replace, and later restore** personal data in text *before* you paste it into supported
-large-language-model (LLM) chat applications. It runs **locally in your browser**. It is an
-**assistive tool only and does not guarantee** that all sensitive content will be detected,
-marked, or removed. You remain responsible for reviewing text before you send it.
+large-language-model (LLM) chat applications and, as an experimental feature you switch on, in
+text files before you attach them. It runs **locally in your browser**. It is an **assistive
+tool only and does not guarantee** that all sensitive content will be detected, marked, or
+removed. You remain responsible for reviewing text before you send it.
 
 The extension does **not** anonymize data in a legal sense. It assists you in identifying and
 substituting personal data; the result may still allow re-identification.
@@ -44,10 +45,11 @@ Email: datenschutz@dfki.de
 The extension processes data on your device for the following purposes:
 
 - **Local detection** of personal data in text you paste or enter on supported sites.
-- **Local review of documents, if you switch it on.** With the experimental **Document upload
-  review** setting enabled, or when you use the **Document sanitizer** on the extension's options
-  page, the extension reads text files you select (`.txt`, `.md`, `.csv`, `.json`) to detect,
-  review, and replace personal data in them, and to restore original values in a file. See §6.
+- **Local review of documents** in text files (`.txt`, `.md`, `.csv`, `.json`) that you attach on
+  a supported site with the experimental **Document upload review** setting switched on, or that
+  you give to the **Document sanitizer** on the extension's options page: detecting, reviewing,
+  and replacing personal data in them, and, in the sanitizer, restoring original values in a
+  file. See §6.
 - **Review and marking** of detected items so you can decide what to keep, replace, or ignore.
 - **Replacement** of selected items with placeholders or synthetic substitutes. If you switch on
   the optional **auto-mode**, detected items are replaced as soon as you paste, without
@@ -59,8 +61,8 @@ The extension processes data on your device for the following purposes:
 ## 4. Legal Basis
 
 - **Art. 6(1)(b) GDPR** (performance of a function you request): the extension processes the
-  text you provide in order to carry out the detection, replacement, and restoration that you
-  explicitly initiate.
+  text and files you provide in order to carry out the detection, replacement, and restoration
+  that you explicitly initiate.
 - **Art. 6(1)(f) GDPR** (legitimate interests), where relevant: enabling you to reduce the
   amount of personal data you disclose to third-party AI services, and operating a functional,
   secure research prototype. All processing remains local to your device.
@@ -178,12 +180,17 @@ and only while master protection is on:
 - When you attach a file with the page's upload control, drop a file onto the page, or paste a
   copied file, the extension takes the file before the page receives it and reads its name, type,
   size, and — for `.txt`, `.md`, `.csv`, and `.json` files of at most 1 MB — its contents.
-- The contents are decoded and scanned **in your browser's memory** by the same local detection
-  used for pasted text, and the items found are shown to you for review.
-- When you confirm, the extension builds a copy with the items you approved replaced and hands
-  that copy to the page's upload control. If you choose **Upload original**, the unchanged file
-  is handed over instead. If you cancel, or if the scan or the rebuild fails, nothing is handed
-  to the page.
+- The contents are decoded and, together with the file name, scanned **in your browser's memory**
+  by the same local detection used for pasted text, and the items found are shown to you for
+  review. If nothing is found, the file is handed to the page unchanged and a notice tells you so.
+- When you confirm, the extension builds a copy with the items you approved replaced, in the
+  contents and in the file name, and hands that copy to the page: to its upload control, or, on a
+  site that accepts files only that way, by pasting it into the chat input field. If you choose
+  **Upload original**, the unchanged file is handed over instead. If you cancel, nothing is handed
+  to the page. If the scan or the rebuild fails, nothing is handed to the page unless you then
+  choose **Upload original**.
+- If a replacement in the file would reuse a placeholder that the same chat page already uses for
+  a different value, the file is not handed to the page. You can save the sanitized copy instead.
 - Other files (for example PDFs, Office documents, images, or larger files) are **not opened**.
   The extension looks only at their name, type, and size, and asks you whether to upload them
   without review. Your answer can be remembered in your settings.
@@ -210,11 +217,12 @@ page; no website is involved and nothing is uploaded.
 written to extension storage**. They are held in memory for the duration of the action and then
 released. What is stored afterwards is the same as after a reviewed paste, under the same
 cross-session memory setting (§9): identity vault entries for the values you approved for
-replacement, the list of placeholders used on that chat page, and any allowlist or blocklist
-entry you add from the review. A data file with many different names or addresses can add many
-identity vault entries in one step; the review shows the number beforehand. No entry is added to the
-local feedback log by document review. A sanitized or restored copy is written to your disk only
-if you choose to save it, as an ordinary browser download outside the extension.
+replacement, including values found in a file name, the list of placeholders used on that chat
+page, and any allowlist or blocklist entry you add from the review. A data file with many
+different names or addresses can add many identity vault entries in one step; the review shows
+the number beforehand. Document review adds no entry to the local feedback log. A sanitized or
+restored copy is written to your disk only if you choose to save it, as an ordinary browser
+download outside the extension.
 
 **File-picker notice.** The page script described under "When you copy" also notices when a
 supported site opens a kind of file picker that the extension cannot review, and reports that
@@ -243,8 +251,14 @@ Transmission of text to one of these providers happens **only when you yourself 
 reviewed text in that service's chat interface. At that point the text leaves your browser and
 is processed by the respective provider under **its own privacy terms and as its own
 controller**. The extension does not send anything to these providers on your behalf; it only
-helps you review text beforehand. Please consult each provider's privacy policy for how it
-processes the data you submit.
+helps you review text beforehand.
+
+Files work differently: these services may upload a file as soon as it is attached to the chat
+input field, before you send your message. With **Document upload review** switched on, the
+extension hands a file to the page only after it has been scanned and, if anything was found,
+you have decided what to upload (§6). From then on the page may upload it straight away.
+
+Please consult each provider's privacy policy for how it processes the data you submit.
 
 ## 8. Third-Country Transfers
 
