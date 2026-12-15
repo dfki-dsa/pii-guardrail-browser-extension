@@ -41,6 +41,11 @@ const OVERLAY_STYLES = `
     box-shadow: 0 24px 60px rgb(15 23 42 / 35%);
   }
   ${FILE_REVIEW_STYLES}
+  /* The list scrolls; the decision stays in view below it. */
+  .panel .pgfr-foot {
+    position: sticky; bottom: 0; background: #ffffff;
+    border-top: 1px solid rgb(14 23 38 / 8%); border-radius: 0 0 12px 12px;
+  }
 `;
 
 export const FILE_REVIEW_HOST_ID = 'pg-file-review-host';

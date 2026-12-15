@@ -117,7 +117,10 @@ export const FILE_REVIEW_STYLES = `
   .pgfr-add { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 10px 16px; border-bottom: 1px solid rgb(14 23 38 / 8%); }
   .pgfr-add input[type="text"] { flex: 1 1 180px; min-width: 0; padding: 6px 8px; border: 1px solid rgb(14 23 38 / 16%); border-radius: 6px; font: inherit; }
   .pgfr-add select { padding: 6px 8px; border: 1px solid rgb(14 23 38 / 16%); border-radius: 6px; font: inherit; background: #fff; }
-  .pgfr-add-status { flex-basis: 100%; color: #64748b; font-size: 12px; min-height: 1em; }
+  .pgfr-add-status { flex-basis: 100%; color: #64748b; font-size: 12px; }
+  .pgfr-add-status:empty { display: none; }
+  .pgfr-always { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .pgfr-always input[type="checkbox"] { margin: 0; }
   .pgfr-foot { padding: 12px 16px; }
   .pgfr-ack { display: flex; gap: 8px; align-items: flex-start; margin: 0 0 10px; }
   .pgfr-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
@@ -435,7 +438,7 @@ export function mountFileReview(
       addType,
       addButton,
       callbacks.onAddToBlocklist
-        ? el('label', {}, addAlways, ' Always flag this')
+        ? el('label', { class: 'pgfr-always' }, addAlways, 'Always flag this')
         : null,
       addStatus,
     ),
