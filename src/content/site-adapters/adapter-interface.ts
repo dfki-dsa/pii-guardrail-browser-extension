@@ -45,6 +45,25 @@ export interface SiteAdapter {
    * the sanitized copy as a download — and never the hold.
    */
   getFileInput?(): HTMLInputElement | null;
+
+  /**
+   * How a dropped or pasted file goes back to the page. Unset: through a file
+   * input, chosen as `getFileInput` describes. `'paste'`: pasted into the
+   * message box, as a clipboard holding the files, and no input is tried.
+   *
+   * Set only for a site where that was seen to work on the live page. Gemini
+   * has no file input until its "+" menu has been opened, then several alike,
+   * and handles a drop itself; it takes a scripted paste of files, but not a
+   * scripted drop (checked by hand, December 2026).
+   */
+  readonly fileHandBack?: 'paste';
+
+  /**
+   * The box around the message box, where the site shows files attached to
+   * the message being written, for a site where that is not the message
+   * box's `form` or `fieldset`. No reveal banner is put inside it.
+   */
+  getComposerBox?(): HTMLElement | null;
 }
 
 /**

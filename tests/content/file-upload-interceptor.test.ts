@@ -794,6 +794,146 @@ describe('FileUploadInterceptor', () => {
     });
   });
 
+  describe('a site that takes files back by paste (Gemini)', () => {
+    const sanitized = new File(['name\n[PERSON_1]\n'], 'contacts.csv', { type: 'text/csv' });
+    let pasted: Array<{ at: HTMLElement; files: File[] }>;
+    let pasteWorks: boolean;
+    let pasting: FileUploadInterceptor;
+    let assigned: Array<{ input: HTMLInputElement; files: File[] }>;
+
+    beforeEach(() => {
+      assigned = [];
+      // The default interceptor would hold the same drops; only this one listens.
+      interceptor.stop();
+      pasted = [];
+      pasteWorks = true;
+      pasting = new FileUploadInterceptor({
+        adapter: { getFileInput: () => hint, getInputElement: () => composer, fileHandBack: 'paste' },
+        isActive: () => active,
+        onHeld: (upload) => held.push(upload),
+        assignFiles: (input, files) => {
+          assigned.push({ input, files: [...files] });
+          return true;
+        },
+        pasteFiles: (at, files) => {
+          if (!pasteWorks) return false;
+          pasted.push({ at, files: [...files] });
+          // What the real one does: a paste with the files, at the message box.
+          const event = new Event('paste', { bubbles: true, cancelable: true, composed: true });
+          Object.defineProperty(event, 'clipboardData', { value: { files, getData: () => '' } });
+          at.dispatchEvent(event);
+          return true;
+        },
+      });
+      pasting.start();
+    });
+
+    afterEach(() => pasting.stop());
+
+    function geminiPage(inputs: string): void {
+      document.body.innerHTML = `<main><div class="text-input-field"><div id="box" contenteditable="true"></div>${inputs}</div></main><aside><div id="pane-zone">Files</div></aside>`;
+      composer = document.getElementById('box');
+    }
+
+    function dropOn(selector: string): HeldUpload {
+      const event = new Event('drop', { bubbles: true, cancelable: true, composed: true });
+      Object.defineProperty(event, 'dataTransfer', {
+        value: { types: ['Files'], files: [csv], items: [{ kind: 'file', webkitGetAsEntry: () => ({ isDirectory: false }) }] },
+      });
+      document.querySelector(selector)!.dispatchEvent(event);
+      return held[held.length - 1];
+    }
+
+    test('no file input on the page: the file is pasted into the message box', () => {
+      geminiPage('');
+      const upload = dropOn('#box');
+
+      const result = pasting.reinject(upload, [sanitized]);
+
+      expect(result).toEqual({ status: 'pasted', composer });
+      expect(pasted).toEqual([{ at: composer, files: [sanitized] }]);
+      // The guard's own paste listener lets the hand-back through.
+      expect(held).toHaveLength(1);
+    });
+
+    test('several alike inputs (after the "+" menu was opened): pasted, and no input is guessed at', () => {
+      geminiPage('<input id="a" type="file" accept=".txt,.csv"><input id="b" type="file" accept=".txt,.csv">');
+      const upload = dropOn('#box');
+
+      expect(pasting.reinject(upload, [sanitized])).toEqual({ status: 'pasted', composer });
+      expect(assigned).toEqual([]);
+    });
+
+    test('even with one input that would take the file, the paste is the one route tried', () => {
+      geminiPage('<input id="only" type="file" accept=".txt,.csv">');
+      const upload = dropOn('#box');
+
+      expect(pasting.reinject(upload, [sanitized])).toEqual({ status: 'pasted', composer });
+      expect(assigned).toEqual([]);
+      expect(pasted).toHaveLength(1);
+    });
+
+    test('a file chosen in the picker still goes back through its own input', () => {
+      geminiPage('<input id="picker" type="file">');
+      const picker = document.getElementById('picker') as HTMLInputElement;
+      const upload: HeldUpload = {
+        files: [csv], entry: 'input', sourceInput: picker, eventTarget: picker, containsDirectory: false,
+        originUrl: here(), originComposer: composer, targetInputAtHold: picker,
+      };
+
+      expect(pasting.reinject(upload, [sanitized])).toEqual({ status: 'dispatched', input: picker });
+      expect(pasted).toEqual([]);
+    });
+
+    test('a file pasted into the box goes back the same way', () => {
+      geminiPage('');
+      const event = new Event('paste', { bubbles: true, cancelable: true, composed: true });
+      Object.defineProperty(event, 'clipboardData', { value: { files: [csv], getData: () => '' } });
+      composer!.dispatchEvent(event);
+      expect(held).toHaveLength(1);
+
+      expect(pasting.reinject(held[0], [sanitized])).toEqual({ status: 'pasted', composer });
+    });
+
+    test('a file dropped on a pane beside the chat is never pasted into the chat', () => {
+      geminiPage('');
+      const upload = dropOn('#pane-zone');
+
+      expect(pasting.reinject(upload, [sanitized])).toEqual({ status: 'failed', reason: 'no-input' });
+      expect(pasted).toEqual([]);
+    });
+
+    test('a chat that changed meanwhile: nothing is pasted', () => {
+      geminiPage('');
+      const upload = dropOn('#box');
+      window.history.pushState(null, '', '/app/another-chat');
+
+      expect(pasting.reinject(upload, [sanitized])).toEqual({ status: 'failed', reason: 'destination-changed' });
+      expect(pasted).toEqual([]);
+    });
+
+    test('a paste the page would not take is a failure, not a success', () => {
+      geminiPage('');
+      pasteWorks = false;
+      const upload = dropOn('#box');
+
+      expect(pasting.reinject(upload, [sanitized])).toEqual({ status: 'failed', reason: 'assign-failed' });
+    });
+
+    test('a file chosen in the picker is never pasted', () => {
+      geminiPage('<input id="picker" type="file">');
+      const picker = document.getElementById('picker') as HTMLInputElement;
+      const upload: HeldUpload = {
+        files: [csv], entry: 'input', sourceInput: picker, eventTarget: picker, containsDirectory: false,
+        originUrl: here(), originComposer: composer, targetInputAtHold: picker,
+      };
+      picker.remove();
+
+      expect(pasting.reinject(upload, [sanitized])).toEqual({ status: 'failed', reason: 'destination-changed' });
+      expect(pasted).toEqual([]);
+    });
+  });
+
   describe('confirmation', () => {
     beforeEach(() => jest.useFakeTimers());
     afterEach(() => jest.useRealTimers());
@@ -815,6 +955,14 @@ describe('FileUploadInterceptor', () => {
 
       await expect(confirmation).resolves.toBe(false);
       expect(pageListener).not.toHaveBeenCalled();
+    });
+
+    test('a name shown without its extension counts, as Gemini shows it', async () => {
+      document.body.append(Object.assign(document.createElement('span'), { textContent: 'CSV contacts' }));
+      const confirmation = interceptor.confirmAttached(['contacts.csv'], 500, 250);
+      jest.advanceTimersByTime(1000);
+
+      await expect(confirmation).resolves.toBe(true);
     });
 
     test('this extension’s own surfaces do not count as evidence', async () => {

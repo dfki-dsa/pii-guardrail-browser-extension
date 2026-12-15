@@ -39,6 +39,8 @@ export interface HeldUpload {
 
 export type ReinjectOutcome =
   | { status: 'dispatched'; input: HTMLInputElement }
+  /** Pasted into the message box: the adapter's `fileHandBack`, used when no single input took them. */
+  | { status: 'pasted'; composer: HTMLElement }
   /**
    * `no-input`: no connected file input admits the files.
    * `ambiguous`: several do and nothing says which. Not guessed at.
@@ -54,7 +56,7 @@ export function uploadDestinationUrl(): string {
 }
 
 export interface FileUploadInterceptorOptions {
-  adapter: Pick<SiteAdapter, 'getFileInput'> & Partial<Pick<SiteAdapter, 'getInputElement'>>;
+  adapter: Pick<SiteAdapter, 'getFileInput'> & Partial<Pick<SiteAdapter, 'getInputElement' | 'fileHandBack'>>;
   /**
    * Whether uploads are held right now: settings are loaded, protection is
    * on, and document upload review is on. Until all three are known to be
@@ -65,6 +67,27 @@ export interface FileUploadInterceptorOptions {
   onHeld: (held: HeldUpload) => void;
   /** Put files on an input. Replaceable because jsdom has no `DataTransfer`. */
   assignFiles?: (input: HTMLInputElement, files: readonly File[]) => boolean;
+  /**
+   * Paste files into the message box. Replaceable because jsdom has neither
+   * `DataTransfer` nor a `ClipboardEvent` that carries one. Called with the
+   * re-injection flag set, so the guard's own paste listeners let it pass.
+   */
+  pasteFiles?: (composer: HTMLElement, files: readonly File[]) => boolean;
+}
+
+function pasteWithClipboardEvent(composer: HTMLElement, files: readonly File[]): boolean {
+  try {
+    const transfer = new DataTransfer();
+    for (const file of files) transfer.items.add(file);
+    if (transfer.files.length !== files.length) return false;
+    composer.focus({ preventScroll: true });
+    composer.dispatchEvent(
+      new ClipboardEvent('paste', { bubbles: true, cancelable: true, composed: true, clipboardData: transfer }),
+    );
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function assignWithDataTransfer(input: HTMLInputElement, files: readonly File[]): boolean {
@@ -171,6 +194,7 @@ function pageText(): string {
 export class FileUploadInterceptor {
   private readonly options: FileUploadInterceptorOptions;
   private readonly assignFiles: (input: HTMLInputElement, files: readonly File[]) => boolean;
+  private readonly pasteFiles: (composer: HTMLElement, files: readonly File[]) => boolean;
   /** Inputs emptied during `input`, whose `change` for the same selection is still to come. */
   private readonly awaitingChange = new WeakSet<HTMLInputElement>();
   /**
@@ -187,6 +211,7 @@ export class FileUploadInterceptor {
   constructor(options: FileUploadInterceptorOptions) {
     this.options = options;
     this.assignFiles = options.assignFiles ?? assignWithDataTransfer;
+    this.pasteFiles = options.pasteFiles ?? pasteWithClipboardEvent;
   }
 
   /**
@@ -498,16 +523,22 @@ export class FileUploadInterceptor {
    * then the adapter's hint, then the only connected file input whose
    * `accept` admits the files.
    */
-  resolveInput(held: HeldUpload, files: readonly File[]): ReinjectOutcome {
+  /** The chat or its message box is no longer the one the files were held for. */
+  private destinationChanged(held: HeldUpload): ReinjectOutcome | null {
     const changed: ReinjectOutcome = { status: 'failed', reason: 'destination-changed' };
-
     if (uploadDestinationUrl() !== held.originUrl) return changed;
-
     if (held.originComposer) {
       if (!held.originComposer.isConnected) return changed;
       const composer = this.options.adapter.getInputElement?.() ?? null;
       if (composer && composer !== held.originComposer) return changed;
     }
+    return null;
+  }
+
+  resolveInput(held: HeldUpload, files: readonly File[]): ReinjectOutcome {
+    const changed: ReinjectOutcome = { status: 'failed', reason: 'destination-changed' };
+    const moved = this.destinationChanged(held);
+    if (moved) return moved;
 
     if (held.entry === 'input') {
       const source = held.sourceInput;
@@ -536,6 +567,11 @@ export class FileUploadInterceptor {
   reinject(held: HeldUpload, files: readonly File[]): ReinjectOutcome {
     if (files.length === 0) return { status: 'failed', reason: 'no-input' };
 
+    // A site whose route back is a paste: the only one tried for its drops and pastes.
+    if (this.options.adapter.fileHandBack === 'paste' && held.entry !== 'input') {
+      return this.destinationChanged(held) ?? this.pasteIntoComposer(held, files);
+    }
+
     const resolved = this.resolveInput(held, files);
     if (resolved.status !== 'dispatched') return resolved;
 
@@ -550,15 +586,44 @@ export class FileUploadInterceptor {
   }
 
   /**
+   * The way back for a site whose adapter names a paste (ADR-0003: a site's
+   * route, never a run-time fallback): paste the files into the message box.
+   * Only for a drop or paste that landed in the chat: a file dropped on a
+   * pane of its own never comes back out of the chat's message box, so there
+   * nothing is attached and the copy is offered.
+   */
+  private pasteIntoComposer(held: HeldUpload, files: readonly File[]): ReinjectOutcome {
+    const none: ReinjectOutcome = { status: 'failed', reason: 'no-input' };
+    const composer = this.options.adapter.getInputElement?.() ?? null;
+    if (!composer?.isConnected) return none;
+
+    const targetEl = targetElement(held.eventTarget);
+    if (targetEl) {
+      const isolated = composedClosest(targetEl, ISOLATED_REGIONS);
+      if (isolated && !composedContains(isolated, composer)) return none;
+    }
+
+    const pasted = whileReinjecting(() => this.pasteFiles(composer, files));
+    return pasted ? { status: 'pasted', composer } : { status: 'failed', reason: 'assign-failed' };
+  }
+
+  /**
    * Look for evidence on the page that the files were attached: their names in
    * the page's text. Seeing them confirms it. Not seeing them proves nothing —
    * a site may shorten or not show a name — so `false` means "could not
    * confirm", never "failed".
    */
   confirmAttached(names: readonly string[], timeoutMs = 2500, intervalMs = 250): Promise<boolean> {
+    // A site may show the name without its extension: Gemini's file card
+    // reads "report" for report.csv.
+    const shown = (text: string, name: string): boolean => {
+      if (text.includes(name)) return true;
+      const stem = name.replace(/\.[^.]+$/, '');
+      return stem !== name && stem.length >= 3 && text.includes(stem);
+    };
     const allVisible = (): boolean => {
       const text = pageText();
-      return names.every((name) => text.includes(name));
+      return names.every((name) => shown(text, name));
     };
 
     return new Promise((resolve) => {

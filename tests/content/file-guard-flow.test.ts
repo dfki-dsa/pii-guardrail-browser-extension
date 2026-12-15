@@ -240,6 +240,22 @@ describe('FileGuardFlow', () => {
     expect(noticeText()).toContain('No personal data found in notes.txt');
   });
 
+  test('a file handed back by paste is reported like one handed back through an input', async () => {
+    const h = harness();
+    const composer = document.createElement('div');
+    h.reinject.mockReturnValue({ status: 'pasted', composer });
+    h.confirmAttached.mockResolvedValue(true);
+
+    const done = h.hold([makeFile('a.txt', `Call ${SENTINEL}.`)], 'drop');
+    await click(REVIEW, 'pg-file-confirm-btn');
+    await done;
+
+    expect(h.reinject).toHaveBeenCalledTimes(1);
+    expect(h.recordTokens).toHaveBeenCalled();
+    expect(noticeText()).toContain('replaced in a.txt');
+    expect(noticeText()).not.toContain('could not be attached');
+  });
+
   test('a held drop tells the page at once that the drag is over, and only once', async () => {
     const h = harness();
 

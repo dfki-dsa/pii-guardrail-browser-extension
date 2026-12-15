@@ -877,7 +877,26 @@ places:
   restore mode for files a model wrote. That reverse direction is the first piece of "Response and
   artifact de-anonymization" from Phase 4.
 
-Still open from "Exit from Experimental": every item. Phase 0 is unanswered for all three sites,
+**Phase 0, first findings (December 2026, checked by hand in Chrome on the live sites).**
+
+| Site | File inputs | Scripted `drop` | Scripted `paste` | Route back for a drop or paste |
+|---|---|---|---|---|
+| Gemini | none until the "+" menu is opened, then three: two alike (documents, incl. `.csv`) and one for images and video | ignored | **attaches the file** | `paste` into the message box (`fileHandBack: 'paste'`) |
+| ChatGPT, signed in | the input route attached a dropped `.csv` | not checked | not checked | file input |
+| ChatGPT, signed out | the input route failed (no single input for a `.csv`; the drop zone lists image types only) | not checked | not checked | file input; the copy is offered |
+| Claude | not checked | not checked | not checked | file input |
+
+Two more observations from the same session:
+
+- ChatGPT ignores a scripted `dragenter`, but counts scripted `dragleave` events against the real
+  `dragenter` events it saw, and closes its "Add anything" drop zone only when the count is back to
+  zero. Elements removed mid-drag never send their `dragleave`, so a single leave is not enough. The
+  guard counts the real enters and leaves itself and, when it holds a drop, sends the page exactly
+  the leaves it is still owed (`endPageDrag`).
+- Gemini shows an attached file's name without its extension ("report" for `report.csv`).
+  Confirmation also accepts the name without its extension.
+
+Still open from "Exit from Experimental": every item. Phase 0 is answered only in part (above),
 the harness is green only for fixture pages, no scan time has been measured, no structured-data
 detection numbers exist, and the store listing is unchanged.
 
