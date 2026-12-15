@@ -285,6 +285,11 @@ export const DEFAULT_SETTINGS: Settings = {
   localAiUnloadTimeoutMs: OFFSCREEN_IDLE_MS,
   keepLocalAiLoadedWhileActive: true,
   autoWarmLocalAiOnActiveSupportedPage: true,
+  // Experimental and opt-in (ADR-0003). Unsupported files ask before anything
+  // is uploaded, with separate remembered choices for documents and images.
+  fileUploadGuardEnabled: false,
+  unsupportedFileBehavior: 'ask',
+  unsupportedImageBehavior: 'ask',
 };
 
 /** Placeholder format for anonymized entities. */

@@ -37,6 +37,53 @@ export interface SiteAdapter {
    * Calls the callback with each new response element.
    */
   observeResponses(callback: (element: HTMLElement) => void): MutationObserver;
+
+  /**
+   * A hint for which file input serves the composer, used only to choose
+   * between candidates when a dropped or pasted file is handed back to the
+   * page. A hint that has rotted costs the re-injection — the user is offered
+   * the sanitized copy as a download — and never the hold.
+   */
+  getFileInput?(): HTMLInputElement | null;
+
+  /**
+   * How a dropped or pasted file goes back to the page. Unset: through a file
+   * input, chosen as `getFileInput` describes. `'paste'`: pasted into the
+   * message box, as a clipboard holding the files, and no input is tried.
+   *
+   * Set only for a site where that was seen to work on the live page. Gemini
+   * has no file input until its "+" menu has been opened, then several alike,
+   * and handles a drop itself; it takes a scripted paste of files, but not a
+   * scripted drop (checked by hand, December 2026).
+   */
+  readonly fileHandBack?: 'paste';
+
+  /**
+   * The box around the message box, where the site shows files attached to
+   * the message being written, for a site where that is not the message
+   * box's `form` or `fieldset`. No reveal banner is put inside it.
+   */
+  getComposerBox?(): HTMLElement | null;
+}
+
+/**
+ * The file input closest to the composer: the only `input[type="file"]` under
+ * the nearest ancestor that has any. Two at the same level is an ambiguity
+ * this cannot settle, so it answers null rather than guessing.
+ *
+ * No site selector is involved. What each site's upload control really looks
+ * like is a Phase 0 question (ADR-0003); until it is answered this is the most
+ * that can be said without inventing markup.
+ */
+export function fileInputNear(composer: HTMLElement | null): HTMLInputElement | null {
+  let scope: HTMLElement | null = composer?.parentElement ?? null;
+  while (scope) {
+    const inputs = scope.querySelectorAll<HTMLInputElement>('input[type="file"]');
+    if (inputs.length === 1) return inputs[0];
+    if (inputs.length > 1) return null;
+    scope = scope.parentElement;
+  }
+  return null;
 }
 
 const TEXT_INPUT_TYPES = new Set(['text', 'search', 'url', 'email', 'tel', '']);

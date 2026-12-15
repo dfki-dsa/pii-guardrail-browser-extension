@@ -67,6 +67,43 @@ describe('ScanningIndicator', () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
+  it('leaves Escape to an extension dialog that is open, and cancels nothing', () => {
+    const onCancel = jest.fn();
+    const indicator = new ScanningIndicator('dark', onCancel);
+    indicator.start();
+
+    const dialog = document.createElement('div');
+    dialog.id = 'pg-review-overlay-host';
+    document.body.appendChild(dialog);
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+    document.dispatchEvent(escape);
+
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(escape.defaultPrevented).toBe(false);
+
+    dialog.remove();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('with two scans running, Escape cancels only the one shown last', () => {
+    const cancelFirst = jest.fn();
+    const cancelSecond = jest.fn();
+    const first = new ScanningIndicator('dark', cancelFirst);
+    const second = new ScanningIndicator('dark', cancelSecond);
+    first.start();
+    second.start();
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+
+    expect(cancelSecond).toHaveBeenCalledTimes(1);
+    expect(cancelFirst).not.toHaveBeenCalled();
+
+    second.stop();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(cancelFirst).toHaveBeenCalledTimes(1);
+  });
+
   it('removes the Escape cancel listener when stopped', () => {
     const onCancel = jest.fn();
     const indicator = new ScanningIndicator('dark', onCancel);

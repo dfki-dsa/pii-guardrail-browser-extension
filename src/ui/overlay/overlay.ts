@@ -22,12 +22,16 @@ import {
 } from './overlay-model';
 
 import { anchorShiftX } from '../shared/anchored-position';
+import { MODAL_HOSTS, isCoveredByLaterModal } from '../shared/modal-stack';
 
 export type { OverlayCallbacks, PreviewResolver, PreviewResolverFactory };
 
 /** Controls that give Enter a meaning of their own when focused. */
 const INTERACTIVE_CONTROLS =
   'button, a[href], input, select, textarea, [role="switch"], [role="button"], [contenteditable]';
+
+/** Any of the extension's shadow hosts: `pg-…-host`. */
+const EXTENSION_HOST_ID = /^pg-.+-host$/;
 
 /** Gap the dialog keeps to the window's edge when it moves toward the chat. */
 const DIALOG_EDGE_GAP_PX = 24;
@@ -181,9 +185,39 @@ export class ReviewOverlay {
     );
   }
 
+  /**
+   * Whether a key press is meant for something other than this pop-up:
+   * another of the extension's dialogs is open on top of it, or the key was
+   * pressed inside another of the extension's surfaces.
+   *
+   * The shortcuts here are bound to the document, so without this Enter
+   * pressed in a file review would confirm the paste review behind it, and
+   * one Escape would cancel both.
+   */
+  private isCoveredByAnotherDialog(e: KeyboardEvent): boolean {
+    if (isCoveredByLaterModal(this.host)) return true;
+
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+    const origin = path.find((node) => {
+      if (node === this.host) return false;
+      const id = (node as Partial<Element>).id;
+      return typeof id === 'string' && EXTENSION_HOST_ID.test(id);
+    }) as Element | undefined;
+    if (!origin) return false;
+
+    // A dialog this pop-up was opened over can still hold the focus it took
+    // when it opened. A key pressed there is pressed at the dialog on top —
+    // this one. Any other surface of the extension keeps its own keys.
+    const underneath =
+      origin.matches(MODAL_HOSTS) &&
+      (origin.compareDocumentPosition(this.host) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    return !underneath;
+  }
+
   private attachKeyboardShortcuts(): void {
     this.keyboardHandler = (e: KeyboardEvent) => {
       if (this.model.isDestroyed()) return;
+      if (this.isCoveredByAnotherDialog(e)) return;
       if (e.key === 'Enter' && !e.shiftKey) {
         // Enter confirms the pop-up — unless the user has moved focus onto one
         // of its controls. Then Enter belongs to that control: taking it here

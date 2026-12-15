@@ -34,6 +34,76 @@ interface ReplaceMessage {
   requestId: string;
 }
 
+const FILE_PICKER_SOURCE = 'pg-file-picker-observe';
+
+/**
+ * Observe-only detector for file pickers the isolated world cannot hold: a
+ * file `<input>` that is not in the document, and `showOpenFilePicker()`.
+ * Neither produces a DOM event a `window` listener can see.
+ *
+ * Same discipline as the clipboard patch below: the original is called first,
+ * its result is returned untouched, and the notification carries no file data
+ * — only the fact that such a picker was opened. It is posted whether or not
+ * document upload review is on; the content script decides whether it matters.
+ */
+(function installFilePickerObserver(): void {
+  function notify(): void {
+    try {
+      window.postMessage({ source: FILE_PICKER_SOURCE, kind: 'UNREVIEWABLE_FILE_PICKER' }, '*');
+    } catch {
+      /* never break the page's own picker */
+    }
+  }
+
+  function isDetachedFileInput(candidate: unknown): boolean {
+    try {
+      const input = candidate as HTMLInputElement | null;
+      return !!input && input.type === 'file' && input.isConnected === false;
+    } catch {
+      return false;
+    }
+  }
+
+  function observeInputMethod(name: 'click' | 'showPicker'): void {
+    try {
+      const proto = HTMLInputElement.prototype as unknown as Record<string, unknown>;
+      const original = proto[name];
+      if (typeof original !== 'function') return;
+      const patched = function (this: HTMLInputElement, ...args: unknown[]): unknown {
+        const detached = isDetachedFileInput(this);
+        const result = (original as (...a: unknown[]) => unknown).apply(this, args);
+        if (detached) notify();
+        return result;
+      };
+      Object.defineProperty(proto, name, { value: patched, writable: true, configurable: true });
+    } catch {
+      /* prototype locked down; the page is simply not observed */
+    }
+  }
+
+  observeInputMethod('click');
+  observeInputMethod('showPicker');
+
+  try {
+    const host = window as unknown as Record<string, unknown>;
+    const original = host.showOpenFilePicker;
+    if (typeof original === 'function') {
+      const patched = function (this: unknown, ...args: unknown[]): unknown {
+        const result = (original as (...a: unknown[]) => unknown).apply(this ?? window, args);
+        notify();
+        return result;
+      };
+      Object.defineProperty(host, 'showOpenFilePicker', {
+        value: patched,
+        writable: true,
+        configurable: true,
+      });
+    }
+  } catch {
+    /* ignore */
+  }
+})();
+
 (function installClipboardPatch(): void {
   const clipboard = (navigator as Navigator & { clipboard?: Clipboard }).clipboard;
   if (!clipboard) return;

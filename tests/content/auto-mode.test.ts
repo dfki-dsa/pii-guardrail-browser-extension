@@ -153,6 +153,23 @@ describe('auto-mode', () => {
     });
   });
 
+  describe('a replacement that would clash with what this tab already uses', () => {
+    it('puts nothing in the message box, records nothing, and says so', () => {
+      deps.anonymize.mockReturnValueOnce(null);
+
+      controller.replace(ORIGINAL, [person, email]);
+
+      expect(deps.composer.insert).not.toHaveBeenCalled();
+      expect(deps.record).not.toHaveBeenCalled();
+      expect(box.text).toBe('');
+      expect(toastHost()).toBeNull();
+      expect(deps.indicate).toHaveBeenCalledWith(
+        expect.stringContaining('Nothing was pasted.'),
+        expect.any(Number),
+      );
+    });
+  });
+
   describe('Undo', () => {
     it('puts the original back and says so', async () => {
       controller.replace(ORIGINAL, [person, email]);
@@ -387,6 +404,24 @@ describe('auto-mode', () => {
 
       expect(deps.composer.replaceInserted).not.toHaveBeenCalled();
       expect(box.text).toBe(REPLACED);
+    });
+
+    it('leaves the message box as it is when the confirmed selection would clash', async () => {
+      const outcome = openReview();
+      deps.composer.replaceInserted.mockClear();
+      deps.record.mockClear();
+      deps.anonymize.mockReturnValueOnce(null);
+
+      outcome.onConfirm([person, email, unsure]);
+      await flush();
+
+      expect(deps.composer.replaceInserted).not.toHaveBeenCalled();
+      expect(deps.record).not.toHaveBeenCalled();
+      expect(box.text).toBe(REPLACED);
+      expect(deps.indicate).toHaveBeenLastCalledWith(
+        expect.stringContaining('The message box was left as it is.'),
+        expect.any(Number),
+      );
     });
 
     it('lets the user replace items after a paste where nothing qualified', async () => {

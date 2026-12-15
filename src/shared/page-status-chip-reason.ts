@@ -2,6 +2,7 @@ import type { NerStatus, SystemCompatibilityStatus } from './message-types';
 
 export type ChipReason =
   | 'composer-not-found'
+  | 'file-picker-not-reviewed'
   | 'low-memory-protection'
   | 'enabled-despite-low-memory'
   | 'pattern-only'
@@ -24,6 +25,13 @@ export interface ChipReasonInputs {
    * failure is what keeps it meaning one.
    */
   composerMissing?: boolean;
+  /**
+   * True once this page opened a file picker the upload guard cannot hold — a
+   * file input that is not in the document, or `showOpenFilePicker()` — while
+   * document upload review is on. A file chosen that way reaches the page
+   * unreviewed. Never set while the guard is off.
+   */
+  unreviewableFilePicker?: boolean;
 }
 
 /**
@@ -36,12 +44,17 @@ export function deriveChipReason({
   status,
   nerStatus,
   composerMissing,
+  unreviewableFilePicker,
 }: ChipReasonInputs): ChipReason | null {
   // Outranks every reason below, and is reported even when no system status
   // has arrived. Those describe detection running in a reduced mode; this one
   // means the extension is not attached to the page at all, so nothing was
   // reviewed. A chip about memory tiers would be beside the point.
   if (composerMissing) return 'composer-not-found';
+
+  // The same kind of failure for files: the user turned review on and a file
+  // can reach this page without it. Also independent of system status.
+  if (unreviewableFilePicker) return 'file-picker-not-reviewed';
 
   if (!status) return null;
 
@@ -95,6 +108,11 @@ export function chipReasonMessage(reason: ChipReason): ChipMessage {
       return {
         title: 'Message box not recognized',
         detail: 'Privacy Guardrail cannot find this page’s message box, so text here is not reviewed and reviewed text may not be inserted. Reload the page — if that does not help, the site has changed and the extension needs an update.',
+      };
+    case 'file-picker-not-reviewed':
+      return {
+        title: 'File not reviewed',
+        detail: 'File review is on, but this page opened a file picker Privacy Guardrail cannot review. A file chosen there is uploaded as it is. Attach it with the page’s visible upload control, drag it in, or sanitize it first from the extension’s settings.',
       };
     case 'pattern-only':
       return {

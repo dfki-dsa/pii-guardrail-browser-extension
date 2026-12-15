@@ -64,8 +64,9 @@ These requirements are heuristic because Local AI runs a transformer NER model e
 - Shows a review UI before replacing detected spans. With the optional **auto-mode** (off by default) it replaces them straight away instead and shows a notice with **Undo** and **Review**.
 - Replaces selected spans with stable placeholders such as `[EMAIL_1]` or `[PERSON_1]`.
 - Stores the placeholder map locally in Chrome storage so model responses can be restored later, with restored values visually highlighted.
+- **Experimental, off by default:** reviews `.txt`, `.md`, `.csv`, and `.json` files before they are attached, dropped, or pasted on a supported chat site, and rebuilds the file with the approved values replaced and everything else unchanged. A standalone **Document sanitizer** on the options page does the same for a file you save to disk, on any site, and can restore placeholders in a file an AI wrote. Both read the file in memory on your device and need no additional permissions. See the [user guide](docs/user/how-to-use-privacy-guardrail.md#document-upload-review-experimental).
 
-No pasted text is sent to a remote inference service. There is no telemetry or analytics. See [`PRIVACY.md`](PRIVACY.md) for the full privacy posture.
+No pasted text or file content is sent to a remote inference service. There is no telemetry or analytics. See [`PRIVACY.md`](PRIVACY.md) for the full privacy posture.
 
 ## Known limitations
 
@@ -73,6 +74,7 @@ No pasted text is sent to a remote inference service. There is no telemetry or a
 - Short names, ambiguous words, code blocks, tables, and unusual formatting reduce detection quality.
 - Local AI can be slow or unavailable depending on browser, device memory, and WebGPU support; pattern-only mode covers a narrower set of categories.
 - Restoration of placeholders into model responses depends on local records and may not handle every response rewrite.
+- Attached files are not reviewed unless the experimental document upload review is switched on. It covers `.txt`, `.md`, `.csv`, and `.json` up to 1 MB only; PDFs, Office documents, and images are held and asked about, not reviewed. Detection quality on tables and structured data has not been measured, the sites' upload controls have not yet been verified on the live pages, and some pages open file pickers the extension cannot see (it warns when that happens). See [limitations](docs/user/detected-categories-and-limitations.md#limits-of-document-upload-review-experimental).
 
 ## Documentation
 
@@ -140,6 +142,7 @@ Directional themes — none are commitments, and order may change with evidence 
 - Support for additional Chromium-based browsers beyond Chrome desktop stable.
 - Mobile support for AI workflows on smartphones.
 - Support for additional AI chat platforms.
+- Document protection, in phases ([ADR-0003](docs/adr/0003-document-upload-guardrail-and-roadmap.md)). Text files are the experimental first step. Next would come Office documents and PDFs with a text layer, first as a sanitized text export and only later rewritten in place; then scanned documents and images through local OCR. Each phase stays experimental until it has its own evidence, and none will be described as redaction unless that is what it does.
 
 ## Acknowledgements
 

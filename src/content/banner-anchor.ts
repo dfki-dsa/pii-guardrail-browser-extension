@@ -104,6 +104,28 @@ export function blockAncestorFor(
  * navigation are skipped too. They are not replies, so a banner there is just
  * noise.
  */
+/**
+ * The box around the message box: where a site shows what is about to be
+ * sent with the message, attached files among them. A file the upload guard
+ * rewrote can carry a token in its name; a reveal control there would be over
+ * the user's own outgoing message, which the composer rule exists to prevent.
+ *
+ * The adapter's box if it names one, else the `form` or `fieldset` the message
+ * box sits in. Never a box that holds a turn of the conversation: then it is
+ * not the composer's own.
+ */
+export function composerBox(
+  composer: HTMLElement | null,
+  turns: readonly HTMLElement[],
+  adapterBox: HTMLElement | null = null,
+): HTMLElement | null {
+  if (!composer) return null;
+  const box = adapterBox ?? composer.closest<HTMLElement>('form, fieldset');
+  if (!box || !box.contains(composer)) return null;
+  if (turns.some((turn) => box.contains(turn))) return null;
+  return box;
+}
+
 export function findLooseTokenAnchors(
   root: HTMLElement | null,
   turns: readonly HTMLElement[],

@@ -1,4 +1,4 @@
-import type { Settings, FeedbackEntry, NerModelKey, NerProviderMode, NerWebGpuDtype, GroupName, AllowlistEntry, BlocklistEntry, CancelDetectionBehavior, LocalAiUnloadTimeoutMs, PasteReviewMode } from './message-types';
+import type { Settings, FeedbackEntry, NerModelKey, NerProviderMode, NerWebGpuDtype, GroupName, AllowlistEntry, BlocklistEntry, CancelDetectionBehavior, LocalAiUnloadTimeoutMs, PasteReviewMode, UnsupportedFileBehavior } from './message-types';
 import { ENTITY_TYPES } from './message-types';
 import { DEFAULT_CURATED_URLS, DEFAULT_SETTINGS, LOCAL_AI_UNLOAD_TIMEOUT_CHOICES, NER_WEBGPU_DTYPE_CHOICES, runtimeNerModelKey } from './constants';
 import { GROUP_NAMES, GROUP_DEFAULT_ON } from './category-groups';
@@ -58,6 +58,10 @@ function isCancelDetectionBehavior(value: unknown): value is CancelDetectionBeha
 
 function isPasteReviewMode(value: unknown): value is PasteReviewMode {
   return value === 'review' || value === 'auto';
+}
+
+function isUnsupportedFileBehavior(value: unknown): value is UnsupportedFileBehavior {
+  return value === 'ask' || value === 'upload-unreviewed' || value === 'block';
 }
 
 function isLocalAiUnloadTimeoutMs(value: unknown): value is LocalAiUnloadTimeoutMs {
@@ -149,6 +153,15 @@ export function normalizeSettings(raw: unknown): Settings {
   }
   if (typeof settings.autoWarmLocalAiOnActiveSupportedPage !== 'boolean') {
     settings.autoWarmLocalAiOnActiveSupportedPage = DEFAULT_SETTINGS.autoWarmLocalAiOnActiveSupportedPage;
+  }
+  if (typeof settings.fileUploadGuardEnabled !== 'boolean') {
+    settings.fileUploadGuardEnabled = DEFAULT_SETTINGS.fileUploadGuardEnabled;
+  }
+  if (!isUnsupportedFileBehavior(settings.unsupportedFileBehavior)) {
+    settings.unsupportedFileBehavior = DEFAULT_SETTINGS.unsupportedFileBehavior;
+  }
+  if (!isUnsupportedFileBehavior(settings.unsupportedImageBehavior)) {
+    settings.unsupportedImageBehavior = DEFAULT_SETTINGS.unsupportedImageBehavior;
   }
   // Union the stored list with the current defaults so a chat site added in a
   // later release reaches users who already have settings. A stored array

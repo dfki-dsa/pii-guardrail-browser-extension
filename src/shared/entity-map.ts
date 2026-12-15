@@ -85,6 +85,22 @@ export class EntityMap {
     this.toPlaceholder.set(original, replacement);
   }
 
+  /**
+   * Copy in every mapping of `other` this map lacks, without changing any it
+   * has: a placeholder already here keeps its value, and a value already here
+   * keeps its placeholder (the one from `other` still resolves). Counters
+   * take the higher of the two, so no placeholder is handed out twice.
+   */
+  adoptMissing(other: EntityMap): void {
+    for (const [ph, original] of other.toOriginal) {
+      if (!this.toOriginal.has(ph)) this.toOriginal.set(ph, original);
+      if (!this.toPlaceholder.has(original)) this.toPlaceholder.set(original, ph);
+    }
+    for (const [type, next] of other.counters) {
+      if (next > (this.counters.get(type) ?? 1)) this.counters.set(type, next);
+    }
+  }
+
   /** Get all placeholder → original mappings. */
   entries(): Array<[string, string]> {
     return Array.from(this.toOriginal.entries());

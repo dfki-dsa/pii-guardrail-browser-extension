@@ -1,8 +1,9 @@
 import type { SiteAdapter } from './adapter-interface';
-import { insertTextCompat } from './adapter-interface';
+import { fileInputNear, insertTextCompat } from './adapter-interface';
 
 export class GeminiAdapter implements SiteAdapter {
   readonly name = 'Gemini';
+  readonly fileHandBack = 'paste' as const;
 
   getInputElement(): HTMLElement | null {
     // Gemini uses a rich text editor with contentEditable
@@ -32,6 +33,16 @@ export class GeminiAdapter implements SiteAdapter {
 
   insertText(element: HTMLElement, text: string): void {
     insertTextCompat(element, text);
+  }
+
+  getComposerBox(): HTMLElement | null {
+    // Seen on the live page (December 2026): the message box, its attached
+    // file cards and its upload inputs share this container.
+    return this.getInputElement()?.closest<HTMLElement>('.text-input-field') ?? null;
+  }
+
+  getFileInput(): HTMLInputElement | null {
+    return fileInputNear(this.getInputElement());
   }
 
   observeResponses(callback: (element: HTMLElement) => void): MutationObserver {

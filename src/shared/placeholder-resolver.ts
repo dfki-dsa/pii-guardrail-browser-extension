@@ -65,10 +65,16 @@ function escapeRegExp(str: string): string {
  *  because it is ASCII-only and mishandles diacritics and CJK scripts. The
  *  needle itself may begin/end with a non-word character (e.g. an IBAN
  *  with embedded spaces); in that case we accept any surrounding char. */
-function hasWordBoundary(haystack: string, start: number, end: number): boolean {
+function hasWordBoundary(
+  haystack: string,
+  start: number,
+  end: number,
+  underscoreAsBoundary = false,
+): boolean {
   const before = start === 0 ? '' : haystack[start - 1];
   const after = end >= haystack.length ? '' : haystack[end];
-  const isWordChar = (c: string): boolean => /\p{L}|\p{N}|_/u.test(c);
+  const isWordChar = (c: string): boolean =>
+    underscoreAsBoundary ? /\p{L}|\p{N}/u.test(c) : /\p{L}|\p{N}|_/u.test(c);
   const startBoundary = !before || !isWordChar(before) || !isWordChar(haystack[start]);
   const endBoundary = !after || !isWordChar(after) || !isWordChar(haystack[end - 1]);
   return startBoundary && endBoundary;
@@ -86,6 +92,17 @@ export interface ResolveOptions {
    * whole-word boundary, like a synthetic value.
    */
   strictOnly?: ReadonlySet<string>;
+  /**
+   * Treat `_` as a separator, not a word character, when deciding whether a
+   * literal match stands on its own.
+   *
+   * For file names only. A name is written `Jordan Park_notes`, where the
+   * underscore does the work of a space, and with `_` counted as part of a
+   * word the stand-in would never be found in front of it. `Jordan` inside
+   * `Jordanian_notes` is still not a match. Off by default, so text in a
+   * reply or on the clipboard resolves exactly as it always has.
+   */
+  underscoreAsBoundary?: boolean;
 }
 
 /**
@@ -150,7 +167,7 @@ export function resolveText(
     while ((m = re.exec(text)) !== null) {
       const start = m.index;
       const end = start + key.length;
-      if (!hasWordBoundary(text, start, end)) continue;
+      if (!hasWordBoundary(text, start, end, options.underscoreAsBoundary === true)) continue;
       // Drop if region overlaps an already-recorded placeholder match.
       if (matches.some((p) => start < p.end && end > p.start)) continue;
       matches.push({
