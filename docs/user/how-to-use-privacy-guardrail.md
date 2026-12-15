@@ -8,6 +8,9 @@ Supported beta sites:
 - `chat.openai.com`
 - `claude.ai`
 - `gemini.google.com`
+- `copilot.cloud.microsoft`
+- `www.perplexity.ai`
+- `chat.mistral.ai`
 
 ## Paste Review
 

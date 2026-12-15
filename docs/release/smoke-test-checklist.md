@@ -33,6 +33,9 @@ Run the steps below on:
 - `chat.openai.com`
 - `claude.ai`
 - `gemini.google.com`
+- `copilot.cloud.microsoft`
+- `www.perplexity.ai`
+- `chat.mistral.ai`
 
 ## Steps For Each Site
 

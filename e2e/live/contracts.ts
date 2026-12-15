@@ -1,7 +1,9 @@
-export const PROVIDERS = ['chatgpt', 'claude', 'gemini'] as const;
+export const PROVIDERS = ['chatgpt', 'claude', 'gemini', 'perplexity'] as const;
 // Claude is left out of the default run: its signed-out surface sits behind a
 // Cloudflare bot check that the automated browser cannot pass. Run it with
-// --provider claude.
+// --provider claude. Perplexity is new and has not had a run yet; run it
+// with --provider perplexity. Copilot and Mistral are not here at all: they
+// answer only when signed in, and each run starts from a throwaway profile.
 export const DEFAULT_PROVIDERS = ['chatgpt', 'gemini'] as const;
 
 export type ProviderName = (typeof PROVIDERS)[number];

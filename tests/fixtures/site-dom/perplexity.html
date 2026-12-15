@@ -1,0 +1,31 @@
+<div class="app">
+  <main>
+    <!-- assistant turn -->
+    <div class="w-full flex flex-col">
+      <div class="group/user-bubble flex justify-end">
+        <div data-message-bubble="right">
+          <div data-renderer="lm"><p>A synthetic question.</p></div>
+        </div>
+      </div>
+      <div data-workflow-final-text="">
+        <div data-renderer="lm" class="prose dark:prose-invert inline">
+          <p>A synthetic reply mentioning [PERSON_1].</p>
+        </div>
+      </div>
+    </div>
+    <!-- composer -->
+    <div class="w-full">
+      <div data-appearance="framed">
+        <div class="relative min-w-0 w-full">
+          <div
+            contenteditable="true"
+            role="textbox"
+            aria-label="Ask a follow-up"
+            data-lexical-editor="true"><p><br></p></div>
+        </div>
+      </div>
+      <!-- upload control: the only file input, outside the composer frame -->
+      <input type="file" multiple class="hidden" data-pg-fixture="file-input">
+    </div>
+  </main>
+</div>

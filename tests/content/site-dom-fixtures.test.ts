@@ -6,6 +6,9 @@ import { join } from 'node:path';
 import { ChatGptAdapter } from '../../src/content/site-adapters/chatgpt-adapter';
 import { ClaudeAdapter } from '../../src/content/site-adapters/claude-adapter';
 import { GeminiAdapter } from '../../src/content/site-adapters/gemini-adapter';
+import { M365CopilotAdapter } from '../../src/content/site-adapters/m365-copilot-adapter';
+import { MistralAdapter } from '../../src/content/site-adapters/mistral-adapter';
+import { PerplexityAdapter } from '../../src/content/site-adapters/perplexity-adapter';
 import type { SiteAdapter } from '../../src/content/site-adapters/adapter-interface';
 import { readTranscriptText } from '../../src/content/transcript-scan';
 
@@ -48,6 +51,24 @@ const FIXTURES: Array<{
     file: 'gemini.html',
     adapter: () => new GeminiAdapter(),
     composer: '.ql-editor',
+  },
+  {
+    name: 'Microsoft 365 Copilot',
+    file: 'm365-copilot.html',
+    adapter: () => new M365CopilotAdapter(),
+    composer: '[aria-label="Message Copilot"]',
+  },
+  {
+    name: 'Perplexity',
+    file: 'perplexity.html',
+    adapter: () => new PerplexityAdapter(),
+    composer: '[aria-label="Ask a follow-up"]',
+  },
+  {
+    name: 'Mistral',
+    file: 'mistral.html',
+    adapter: () => new MistralAdapter(),
+    composer: '[data-composer-editor="true"] .ProseMirror',
   },
 ];
 
