@@ -24,7 +24,7 @@ import { ConversationFiler } from './conversation-filing';
 import { TabLedger } from './tab-ledger';
 import { clashingTokens, vaultReplacementMeanings } from './token-clash';
 import { PASTE_CLASH_NOTHING_PASTED, PASTE_CLASH_VISIBLE_MS } from './token-clash-copy';
-import { findLooseTokenAnchors } from './banner-anchor';
+import { composerBox, findLooseTokenAnchors } from './banner-anchor';
 import {
   observedTokens,
   readTranscriptText,
@@ -640,12 +640,14 @@ function attachLooseBanners(composer: HTMLElement | null, transcript: string): v
   // same question of every node on the page and finds nothing.
   if (scope.size === 0 || !scope.mightResolve(transcript)) return;
 
+  const userMessages = adapter.getUserMessageElements?.() ?? [];
+  const box = composerBox(composer, userMessages, adapter.getComposerBox?.() ?? null);
   const anchors = findLooseTokenAnchors(
     document.body,
     turns,
     composer,
     (text) => scope.mightResolve(text) && scope.resolve(text).matches.length > 0,
-    adapter.getUserMessageElements?.() ?? [],
+    box ? [...userMessages, box] : userMessages,
   );
   for (const anchor of anchors) {
     attachBanner(anchor, false);

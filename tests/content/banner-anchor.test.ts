@@ -2,6 +2,7 @@
 
 import {
   blockAncestorFor,
+  composerBox,
   findLooseTokenAnchors,
 } from '../../src/content/banner-anchor';
 
@@ -156,5 +157,51 @@ describe('findLooseTokenAnchors', () => {
 
   it('tolerates a missing root', () => {
     expect(findLooseTokenAnchors(null, [], null, hasToken)).toEqual([]);
+  });
+});
+
+describe('composerBox', () => {
+  const hasToken = (text: string): boolean => text.includes('[PERSON_1]');
+
+  it('keeps a banner off a file attached to the message being written', () => {
+    const root = mount(`
+      <div>${'padding '.repeat(60)}</div>
+      <form id="box">
+        <div class="attachments"><div class="card"><span>[PERSON_1].csv</span></div></div>
+        <div id="composer" contenteditable="true"></div>
+      </form>
+    `);
+    const composer = root.querySelector('#composer') as HTMLElement;
+    const box = composerBox(composer, []);
+
+    expect(box?.id).toBe('box');
+    expect(findLooseTokenAnchors(root, [], composer, hasToken)).not.toEqual([]);
+    expect(findLooseTokenAnchors(root, [], composer, hasToken, [box!])).toEqual([]);
+  });
+
+  it('takes a fieldset, or the box the adapter names', () => {
+    const root = mount(`
+      <fieldset id="fs"><div id="composer" contenteditable="true"></div></fieldset>
+      <div id="site-box"><div id="other" contenteditable="true"></div></div>
+    `);
+
+    expect(composerBox(root.querySelector<HTMLElement>('#composer'), [])?.id).toBe('fs');
+    expect(composerBox(root.querySelector<HTMLElement>('#other'), [], root.querySelector<HTMLElement>('#site-box'))?.id).toBe('site-box');
+  });
+
+  it('is none when the box also holds the conversation', () => {
+    const root = mount(`
+      <form id="page"><div id="turn">Hi [PERSON_1]</div><div id="composer" contenteditable="true"></div></form>
+    `);
+
+    expect(composerBox(root.querySelector<HTMLElement>('#composer'), [root.querySelector('#turn') as HTMLElement])).toBeNull();
+  });
+
+  it('is none without a composer, or for a box that does not hold it', () => {
+    const root = mount(`<div id="elsewhere"></div><div id="composer" contenteditable="true"></div>`);
+
+    expect(composerBox(null, [])).toBeNull();
+    expect(composerBox(root.querySelector<HTMLElement>('#composer'), [])).toBeNull();
+    expect(composerBox(root.querySelector<HTMLElement>('#composer'), [], root.querySelector<HTMLElement>('#elsewhere'))).toBeNull();
   });
 });
