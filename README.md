@@ -35,6 +35,9 @@ Developed at the [German Research Center for Artificial Intelligence (DFKI)](htt
 - ChatGPT (`chat.openai.com`, `chatgpt.com`)
 - Claude (`claude.ai`)
 - Gemini (`gemini.google.com`)
+- Microsoft Copilot (`copilot.cloud.microsoft`)
+- Perplexity (`www.perplexity.ai`)
+- Mistral Le Chat (`chat.mistral.ai`)
 
 Generic or custom sites are not supported in this beta.
 

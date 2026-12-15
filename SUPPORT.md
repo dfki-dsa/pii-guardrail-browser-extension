@@ -31,6 +31,9 @@ Supported sites:
 - ChatGPT at `chat.openai.com`
 - Claude at `claude.ai`
 - Gemini at `gemini.google.com`
+- Microsoft Copilot at `copilot.cloud.microsoft`
+- Perplexity at `www.perplexity.ai`
+- Mistral Le Chat at `chat.mistral.ai`
 
 Other browsers and sites are outside the first public beta support scope.
 

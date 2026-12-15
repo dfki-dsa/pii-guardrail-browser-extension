@@ -41,3 +41,6 @@ Record the capture date and the client build below when refreshing.
 | `chatgpt-classic.html` | chatgpt.com | not yet captured | React / ProseMirror |
 | `claude.html` | claude.ai | not yet captured | — |
 | `gemini.html` | gemini.google.com | not yet captured | — |
+| `m365-copilot.html` | copilot.cloud.microsoft | 2026-12-15 (structure read live, rebuilt by hand) | work account, Lexical editor |
+| `perplexity.html` | www.perplexity.ai | 2026-12-15 (structure read live, rebuilt by hand; signed out) | Lexical editor |
+| `mistral.html` | chat.mistral.ai | 2026-12-15 (structure read live, rebuilt by hand; file input synthetic) | ProseMirror editor |

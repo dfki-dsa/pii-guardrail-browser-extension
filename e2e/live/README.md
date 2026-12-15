@@ -1,6 +1,6 @@
 # Live-Browser-E2E-Suite
 
-Diese Suite prüft den aktuell gebauten Stand von Privacy Guardrail manuell gegen die abgemeldeten Oberflächen von ChatGPT, Claude und Gemini. Sie ist bewusst kein CI- oder Pull-Request-Check.
+Diese Suite prüft den aktuell gebauten Stand von Privacy Guardrail manuell gegen die abgemeldeten Oberflächen von ChatGPT, Claude, Gemini und Perplexity. Sie ist bewusst kein CI- oder Pull-Request-Check.
 
 ## Vorbereitung
 
@@ -13,7 +13,7 @@ Für einen maßgeblichen Lauf müssen die vorbereiteten BardsAI-Ressourcen unter
 
 ## Ausführung
 
-Der Standardbefehl öffnet sichtbare Chromium-Fenster und führt ChatGPT und Gemini sequenziell mit jeweils einem frischen temporären Profil aus. Claude ist vorerst nicht im Standardlauf, weil die abgemeldete Oberfläche hinter einer Cloudflare-Botprüfung liegt, die der automatisierte Browser nicht besteht; mit `--provider claude` lässt es sich weiterhin gezielt ausführen:
+Der Standardbefehl öffnet sichtbare Chromium-Fenster und führt ChatGPT und Gemini sequenziell mit jeweils einem frischen temporären Profil aus. Claude ist vorerst nicht im Standardlauf, weil die abgemeldete Oberfläche hinter einer Cloudflare-Botprüfung liegt, die der automatisierte Browser nicht besteht; mit `--provider claude` lässt es sich weiterhin gezielt ausführen. Perplexity ist neu und noch nie in dieser Suite gelaufen; es läuft nur mit `--provider perplexity`. Microsoft Copilot und Mistral Le Chat fehlen hier, weil sie nur angemeldet antworten und jeder Lauf mit einem leeren Profil beginnt:
 
 ```bash
 npm run test:e2e:live

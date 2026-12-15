@@ -32,6 +32,9 @@ Site compatibility reports are limited to the public beta scope:
 - ChatGPT at `chatgpt.com` and `chat.openai.com`.
 - Claude at `claude.ai`.
 - Gemini at `gemini.google.com`.
+- Microsoft Copilot at `copilot.cloud.microsoft`.
+- Perplexity at `www.perplexity.ai`.
+- Mistral Le Chat at `chat.mistral.ai`.
 
 ## Manual Labels
 

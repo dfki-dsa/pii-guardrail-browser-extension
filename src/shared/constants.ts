@@ -7,6 +7,9 @@ export const DEFAULT_CURATED_URLS = [
   'https://chatgpt.com',
   'https://claude.ai',
   'https://gemini.google.com',
+  'https://copilot.cloud.microsoft',
+  'https://www.perplexity.ai',
+  'https://chat.mistral.ai',
 ];
 
 /** Minimum text length to trigger PII analysis on paste. */

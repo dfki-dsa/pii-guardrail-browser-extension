@@ -10,6 +10,9 @@ Privacy Guardrail is distributed through the Chrome Web Store. Use the Web Store
   - `chat.openai.com`
   - `claude.ai`
   - `gemini.google.com`
+  - `copilot.cloud.microsoft`
+  - `www.perplexity.ai`
+  - `chat.mistral.ai`
 
 Other browsers and sites are outside the first public beta support scope.
 

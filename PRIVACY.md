@@ -114,7 +114,8 @@ writes to the clipboard when you click one of its buttons (see below). It cannot
 clipboard in the background, on a schedule, or while you are on any other website.
 
 **Where it runs.** The extension's page scripts are injected **only** on the supported chat sites
-listed in §7 (`chatgpt.com`, `chat.openai.com`, `claude.ai`, `gemini.google.com`). On every other
+listed in §7 (`chatgpt.com`, `chat.openai.com`, `claude.ai`, `gemini.google.com`,
+`copilot.cloud.microsoft`, `www.perplexity.ai`, `chat.mistral.ai`). On every other
 website, no extension code runs at all and no clipboard content is accessible to it.
 
 **When clipboard text is read.** On the supported sites only, and only as part of an action you
@@ -234,13 +235,16 @@ In every case, file contents are processed **locally in your browser**. As state
 never transmitted to DFKI. A file you upload to an AI service after review is sent by you to that
 provider (§7).
 
-## 7. AI Services (ChatGPT, Claude, Gemini)
+## 7. AI Services (ChatGPT, Claude, Gemini, Copilot, Perplexity, Mistral)
 
 The extension supports use alongside third-party AI chat services, currently:
 
 - ChatGPT (`chatgpt.com`, `chat.openai.com`)
 - Claude (`claude.ai`)
 - Gemini (`gemini.google.com`)
+- Microsoft Copilot (`copilot.cloud.microsoft`)
+- Perplexity (`www.perplexity.ai`)
+- Mistral Le Chat (`chat.mistral.ai`)
 
 Transmission of text to one of these providers happens **only when you yourself send** the
 reviewed text in that service's chat interface. At that point the text leaves your browser and
