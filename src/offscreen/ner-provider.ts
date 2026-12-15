@@ -19,9 +19,8 @@ import type {
 import { loadSystemCheckResult } from '../shared/system-check-storage';
 import {
   byteLength,
-  byteOffsetToStringIndex,
-  sliceTextByByteOffsets,
-  stringIndexToByteOffset,
+  createTextOffsetMapper,
+  type TextOffsetMapper,
 } from '../shared/text-offsets';
 import { debugLog } from './debug';
 import {
@@ -1049,26 +1048,30 @@ function transformerItemToSpan(
   };
 }
 
-function canMergeAdjacentNerFragments(text: string, previous: PiiSpan, next: PiiSpan): boolean {
+function canMergeAdjacentNerFragments(
+  offsets: TextOffsetMapper,
+  previous: PiiSpan,
+  next: PiiSpan
+): boolean {
   if (previous.entity_type !== next.entity_type || previous.end > next.start) return false;
 
-  const gap = sliceTextByByteOffsets(text, previous.end, next.start);
+  const gap = offsets.sliceByByteOffsets(previous.end, next.start);
   return gap.length <= 4 && /^[\s._@:/+\-(),]*$/.test(gap);
 }
 
-function mergeAdjacentNerFragments(text: string, spans: PiiSpan[]): PiiSpan[] {
+function mergeAdjacentNerFragments(offsets: TextOffsetMapper, spans: PiiSpan[]): PiiSpan[] {
   const merged: PiiSpan[] = [];
 
   for (const span of spans) {
     const previous = merged[merged.length - 1];
-    if (!previous || !canMergeAdjacentNerFragments(text, previous, span)) {
+    if (!previous || !canMergeAdjacentNerFragments(offsets, previous, span)) {
       merged.push(span);
       continue;
     }
 
     previous.end = span.end;
     previous.score = Math.max(previous.score, span.score);
-    previous.text = sliceTextByByteOffsets(text, previous.start, previous.end);
+    previous.text = offsets.sliceByByteOffsets(previous.start, previous.end);
   }
 
   return merged;
@@ -1078,9 +1081,13 @@ function isTokenCharacter(char: string): boolean {
   return /^[\p{L}\p{N}_-]$/u.test(char);
 }
 
-function expandSpanToTokenBoundaries(text: string, span: PiiSpan): PiiSpan {
-  const originalStart = byteOffsetToStringIndex(text, span.start);
-  const originalEnd = byteOffsetToStringIndex(text, span.end);
+function expandSpanToTokenBoundaries(
+  text: string,
+  offsets: TextOffsetMapper,
+  span: PiiSpan
+): PiiSpan {
+  const originalStart = offsets.byteOffsetToStringIndex(span.start);
+  const originalEnd = offsets.byteOffsetToStringIndex(span.end);
   let startChar = originalStart;
   let endChar = originalEnd;
 
@@ -1097,8 +1104,8 @@ function expandSpanToTokenBoundaries(text: string, span: PiiSpan): PiiSpan {
 
   return {
     ...span,
-    start: stringIndexToByteOffset(text, startChar),
-    end: stringIndexToByteOffset(text, endChar),
+    start: offsets.stringIndexToByteOffset(startChar),
+    end: offsets.stringIndexToByteOffset(endChar),
     text: text.slice(startChar, endChar),
   };
 }
@@ -1159,7 +1166,11 @@ const INTRA_RUN_LOOKBACK_SPANS = 3;
  * When that middle falls under its own threshold, both ends are redacted and
  * 'tester' of 't.tester@example.invalid' is left in the clear.
  */
-function closeIntraRunGaps(text: string, spans: PiiSpan[], modelKey: NerModelKey): PiiSpan[] {
+function closeIntraRunGaps(
+  offsets: TextOffsetMapper,
+  spans: PiiSpan[],
+  modelKey: NerModelKey
+): PiiSpan[] {
   const out: PiiSpan[] = [];
 
   for (const span of spans) {
@@ -1170,7 +1181,7 @@ function closeIntraRunGaps(text: string, spans: PiiSpan[], modelKey: NerModelKey
       if (candidate.entity_type !== span.entity_type || candidate.end > span.start) continue;
 
       // An empty bridge counts: the two halves can end up flush.
-      if (!isBridgeableGap(sliceTextByByteOffsets(text, candidate.end, span.start))) continue;
+      if (!isBridgeableGap(offsets.sliceByByteOffsets(candidate.end, span.start))) continue;
 
       // A confident conflicting label is independent evidence, not a gap to
       // repair. Keep it separate instead of replacing its identity with ours.
@@ -1186,7 +1197,7 @@ function closeIntraRunGaps(text: string, spans: PiiSpan[], modelKey: NerModelKey
       if (!passesNerThreshold({ ...candidate, score }, modelKey)) continue;
       candidate.score = score;
       candidate.end = span.end;
-      candidate.text = sliceTextByByteOffsets(text, candidate.start, candidate.end);
+      candidate.text = offsets.sliceByByteOffsets(candidate.start, candidate.end);
       mergedInto = i;
       break;
     }
@@ -1207,7 +1218,11 @@ function closeIntraRunGaps(text: string, spans: PiiSpan[], modelKey: NerModelKey
   return out;
 }
 
-function stitchEmailDomains(text: string, spans: PiiSpan[], modelKey: NerModelKey): PiiSpan[] {
+function stitchEmailDomains(
+  offsets: TextOffsetMapper,
+  spans: PiiSpan[],
+  modelKey: NerModelKey
+): PiiSpan[] {
   const stitched: PiiSpan[] = [];
 
   for (const span of spans) {
@@ -1218,12 +1233,12 @@ function stitchEmailDomains(text: string, spans: PiiSpan[], modelKey: NerModelKe
       EMAIL_DOMAIN_TAIL_TYPES.has(span.entity_type) &&
       previous.end <= span.start
     ) {
-      const gap = sliceTextByByteOffsets(text, previous.end, span.start);
+      const gap = offsets.sliceByByteOffsets(previous.end, span.start);
       const joinsAddress = gap === '@' || (gap === '' && previous.text.endsWith('@'));
       const domain = /^[\p{L}\p{N}](?:[\p{L}\p{N}.\-]*[\p{L}\p{N}])?/u.exec(span.text)?.[0];
       if (joinsAddress && domain && passesNerThreshold(previous, modelKey)) {
         previous.end = span.start + byteLength(domain);
-        previous.text = sliceTextByByteOffsets(text, previous.start, previous.end);
+        previous.text = offsets.sliceByByteOffsets(previous.start, previous.end);
         const remainder = span.text.slice(domain.length);
         const leadingSpace = /^\s*/u.exec(remainder)![0].length;
         const remainingText = remainder.slice(leadingSpace);
@@ -1283,8 +1298,11 @@ export function alignedTokensToSpans(
     predictions.push({ entityType, rawLabel, score: item.score, range });
   }
 
+  if (predictions.length === 0) return [];
+
   predictions.sort((a, b) => a.range.start - b.range.start || a.range.end - b.range.end);
 
+  const offsets = createTextOffsetMapper(text);
   const grouped: PiiSpan[] = [];
   let current: { prediction: AlignedTokenPrediction; end: number; wordScores: number[] } | null = null;
 
@@ -1295,8 +1313,8 @@ export function alignedTokensToSpans(
       end: current.end,
     });
     grouped.push({
-      start: stringIndexToByteOffset(text, range.start),
-      end: stringIndexToByteOffset(text, range.end),
+      start: offsets.stringIndexToByteOffset(range.start),
+      end: offsets.stringIndexToByteOffset(range.end),
       entity_type: current.prediction.entityType,
       score: current.wordScores.reduce((sum, score) => sum + score, 0) / current.wordScores.length,
       text: text.slice(range.start, range.end),
@@ -1329,7 +1347,7 @@ export function alignedTokensToSpans(
   flush();
 
   if (!enabledTypes) {
-    return stitchEmailDomains(text, closeIntraRunGaps(text, grouped, modelKey), modelKey);
+    return stitchEmailDomains(offsets, closeIntraRunGaps(offsets, grouped, modelKey), modelKey);
   }
 
   // Repair enabled spans without letting disabled email-tail evidence block
@@ -1344,16 +1362,16 @@ export function alignedTokensToSpans(
     }
   }
 
-  const repaired = closeIntraRunGaps(text, enabledGrouped, modelKey);
+  const repaired = closeIntraRunGaps(offsets, enabledGrouped, modelKey);
   if (disabledEmailTails.length === 0) {
-    return stitchEmailDomains(text, repaired, modelKey);
+    return stitchEmailDomains(offsets, repaired, modelKey);
   }
 
-  const repairedDisabledEmailTails = closeIntraRunGaps(text, disabledEmailTails, modelKey);
+  const repairedDisabledEmailTails = closeIntraRunGaps(offsets, disabledEmailTails, modelKey);
   const combined = [...repaired, ...repairedDisabledEmailTails].sort(
     (a, b) => a.start - b.start || a.end - b.end
   );
-  return stitchEmailDomains(text, combined, modelKey)
+  return stitchEmailDomains(offsets, combined, modelKey)
     .filter((span) => enabledTypes.has(span.entity_type));
 }
 
@@ -1374,9 +1392,12 @@ export function transformerOutputToSpans(
     searchFrom = converted.nextSearchFrom;
   }
 
+  if (spans.length === 0) return [];
+
+  const offsets = createTextOffsetMapper(text);
   const sorted = spans.sort((a, b) => a.start - b.start);
-  return mergeAdjacentNerFragments(text, sorted).map((span) =>
-    expandSpanToTokenBoundaries(text, span)
+  return mergeAdjacentNerFragments(offsets, sorted).map((span) =>
+    expandSpanToTokenBoundaries(text, offsets, span)
   );
 }
 

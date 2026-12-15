@@ -12,10 +12,7 @@ import { derived, get, writable, type Readable, type Writable } from 'svelte/sto
 import type { EntityType, FeedbackEntry, PiiSpan } from '../../shared/message-types';
 import { mergeOverlappingSpans } from '../../shared/anonymizer';
 import { defaultApprovals, reviewGroupKey } from '../../shared/review-defaults';
-import {
-  byteOffsetToStringIndex,
-  stringIndexToByteOffset,
-} from '../../shared/text-offsets';
+import { createTextOffsetMapper, type TextOffsetMapper } from '../../shared/text-offsets';
 
 export interface OverlayCallbacks {
   onConfirm: (approvedSpans: PiiSpan[]) => void;
@@ -112,6 +109,8 @@ export class OverlayModel {
   readonly context: OverlayContext;
 
   private readonly previewResolverFactory: PreviewResolverFactory | null;
+  /** Built on first use and kept: `originalText` never changes. */
+  private offsetMapper: TextOffsetMapper | null = null;
 
   constructor(
     originalText: string,
@@ -177,7 +176,8 @@ export class OverlayModel {
     );
     this.highlightedHtml = derived(
       [this.spanStates, this.manualSpans],
-      ([states, manuals]) => buildHighlightedHtml(this.originalText, states, manuals),
+      ([states, manuals]) =>
+        buildHighlightedHtml(this.originalText, this.offsets(), states, manuals),
     );
     this.previewText = derived(
       [this.spanStates, this.manualSpans],
@@ -185,7 +185,7 @@ export class OverlayModel {
         const resolver = this.previewResolverFactory
           ? this.previewResolverFactory()
           : null;
-        return buildPreview(this.originalText, states, manuals, resolver);
+        return buildPreview(this.originalText, this.offsets(), states, manuals, resolver);
       },
     );
     this.mainIndices = derived([this.spanStates, this.manualSpans], ([states, manuals]) => {
@@ -359,8 +359,8 @@ export class OverlayModel {
       if (startIdx === -1) return false;
       endIdx = startIdx + text.length;
     }
-    const start = stringIndexToByteOffset(this.originalText, startIdx);
-    const end = stringIndexToByteOffset(this.originalText, endIdx);
+    const start = this.offsets().stringIndexToByteOffset(startIdx);
+    const end = this.offsets().stringIndexToByteOffset(endIdx);
     const span: PiiSpan = {
       start,
       end,
@@ -468,9 +468,13 @@ export class OverlayModel {
     return this.destroyed;
   }
 
+  private offsets(): TextOffsetMapper {
+    return (this.offsetMapper ??= createTextOffsetMapper(this.originalText));
+  }
+
   private extractContext(start: number, end: number): string {
-    const startIndex = byteOffsetToStringIndex(this.originalText, start);
-    const endIndex = byteOffsetToStringIndex(this.originalText, end);
+    const startIndex = this.offsets().byteOffsetToStringIndex(start);
+    const endIndex = this.offsets().byteOffsetToStringIndex(end);
     const ctxStart = Math.max(0, startIndex - 20);
     const ctxEnd = Math.min(this.originalText.length, endIndex + 20);
     return this.originalText.slice(ctxStart, ctxEnd);
@@ -479,6 +483,7 @@ export class OverlayModel {
 
 function buildHighlightedHtml(
   originalText: string,
+  offsets: TextOffsetMapper,
   states: SpanState[],
   manuals: PiiSpan[],
 ): string {
@@ -508,8 +513,8 @@ function buildHighlightedHtml(
     const span = marker.kind === 'detected' ? marker.state.span : marker.span;
     const type =
       marker.kind === 'detected' ? marker.state.entityType : span.entity_type;
-    const start = byteOffsetToStringIndex(originalText, span.start);
-    const end = byteOffsetToStringIndex(originalText, span.end);
+    const start = offsets.byteOffsetToStringIndex(span.start);
+    const end = offsets.byteOffsetToStringIndex(span.end);
     if (start < cursor) continue;
     result += escapeHtml(originalText.slice(cursor, start));
     const enabled = marker.kind === 'detected' ? marker.state.enabled : true;
@@ -529,21 +534,23 @@ function buildHighlightedHtml(
 
 function buildPreview(
   originalText: string,
+  offsets: TextOffsetMapper,
   states: SpanState[],
   manuals: PiiSpan[],
   resolver: PreviewResolver | null,
 ): string {
   // Same overlap handling as the real anonymiser, so the preview matches it.
-  const all = mergeOverlappingSpans(originalText, [
-    ...approvedDetections(states, manuals),
-    ...manuals,
-  ]);
+  const all = mergeOverlappingSpans(
+    originalText,
+    [...approvedDetections(states, manuals), ...manuals],
+    offsets,
+  );
   const counters: Record<string, number> = {};
   let result = '';
   let cursor = 0;
   for (const span of all) {
-    const start = byteOffsetToStringIndex(originalText, span.start);
-    const end = byteOffsetToStringIndex(originalText, span.end);
+    const start = offsets.byteOffsetToStringIndex(span.start);
+    const end = offsets.byteOffsetToStringIndex(span.end);
     result += escapeHtml(originalText.slice(cursor, start));
     counters[span.entity_type] = (counters[span.entity_type] || 0) + 1;
     const token = resolver

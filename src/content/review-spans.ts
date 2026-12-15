@@ -5,14 +5,15 @@ import {
   applyBlocklist,
 } from '../shared/feedback';
 import { resolveThreshold } from '../shared/sensitivity-resolver';
-import { byteOffsetToStringIndex } from '../shared/text-offsets';
+import { createTextOffsetMapper } from '../shared/text-offsets';
 import type { PiiSpan, Settings } from '../shared/message-types';
 
 function tagCodeBlockSpans(spans: PiiSpan[], text: string): PiiSpan[] {
   const regions = findCodeRegions(text);
-  if (regions.length === 0) return spans;
+  if (regions.length === 0 || spans.length === 0) return spans;
+  const offsets = createTextOffsetMapper(text);
   return spans.map((span) => {
-    const charIdx = byteOffsetToStringIndex(text, span.start);
+    const charIdx = offsets.byteOffsetToStringIndex(span.start);
     const inCode = regions.some((r) => charIdx >= r.start && charIdx < r.end);
     return inCode ? { ...span, inCodeBlock: true } : span;
   });
