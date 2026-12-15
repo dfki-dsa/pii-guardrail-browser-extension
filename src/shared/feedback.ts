@@ -1,7 +1,7 @@
 import type { AllowlistEntry, BlocklistEntry, PiiSpan } from './message-types';
 import { getFeedbackLog } from './storage';
 import { matchPattern } from './pattern-matcher';
-import { stringIndexToByteOffset } from './text-offsets';
+import { createTextOffsetMapper, type TextOffsetMapper } from './text-offsets';
 
 /**
  * Compute adaptive confidence thresholds per entity type based on user feedback.
@@ -70,11 +70,15 @@ export function applyAllowlistToText(
 ): PiiSpan[] {
   if (allowlist.length === 0 || spans.length === 0) return spans;
 
+  let offsets: TextOffsetMapper | undefined;
   const allowlistedRanges = allowlist.flatMap((entry) =>
-    matchPattern(text, entry.pattern).map((match) => ({
-      start: stringIndexToByteOffset(text, match.start),
-      end: stringIndexToByteOffset(text, match.end),
-    })),
+    matchPattern(text, entry.pattern).map((match) => {
+      offsets ??= createTextOffsetMapper(text);
+      return {
+        start: offsets.stringIndexToByteOffset(match.start),
+        end: offsets.stringIndexToByteOffset(match.end),
+      };
+    }),
   );
 
   if (allowlistedRanges.length === 0) return applyAllowlist(spans, allowlist);
@@ -93,11 +97,13 @@ export function applyAllowlistToText(
 export function applyBlocklist(text: string, spans: PiiSpan[], blocklist: BlocklistEntry[]): PiiSpan[] {
   if (blocklist.length === 0) return spans;
   const result = [...spans];
+  let offsets: TextOffsetMapper | undefined;
   for (const entry of blocklist) {
     const matches = matchPattern(text, entry.pattern);
     for (const match of matches) {
-      const start = stringIndexToByteOffset(text, match.start);
-      const end = stringIndexToByteOffset(text, match.end);
+      offsets ??= createTextOffsetMapper(text);
+      const start = offsets.stringIndexToByteOffset(match.start);
+      const end = offsets.stringIndexToByteOffset(match.end);
       const alreadyCovered = result.some((s) => s.start === start && s.end === end);
       if (alreadyCovered) continue;
       result.push({
