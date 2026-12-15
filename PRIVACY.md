@@ -180,17 +180,12 @@ and only while master protection is on:
 - When you attach a file with the page's upload control, drop a file onto the page, or paste a
   copied file, the extension takes the file before the page receives it and reads its name, type,
   size, and — for `.txt`, `.md`, `.csv`, and `.json` files of at most 1 MB — its contents.
-- The contents are decoded and, together with the file name, scanned **in your browser's memory**
-  by the same local detection used for pasted text, and the items found are shown to you for
-  review. If nothing is found, the file is handed to the page unchanged and a notice tells you so.
-- When you confirm, the extension builds a copy with the items you approved replaced, in the
-  contents and in the file name, and hands that copy to the page: to its upload control, or, on a
-  site that accepts files only that way, by pasting it into the chat input field. If you choose
-  **Upload original**, the unchanged file is handed over instead. If you cancel, nothing is handed
-  to the page. If the scan or the rebuild fails, nothing is handed to the page unless you then
-  choose **Upload original**.
-- If a replacement in the file would reuse a placeholder that the same chat page already uses for
-  a different value, the file is not handed to the page. You can save the sanitized copy instead.
+- The contents are decoded and scanned **in your browser's memory** by the same local detection
+  used for pasted text, and the items found are shown to you for review.
+- When you confirm, the extension builds a copy with the items you approved replaced and hands
+  that copy to the page's upload control. If you choose **Upload original**, the unchanged file
+  is handed over instead. If you cancel, or if the scan or the rebuild fails, nothing is handed
+  to the page.
 - Other files (for example PDFs, Office documents, images, or larger files) are **not opened**.
   The extension looks only at their name, type, and size, and asks you whether to upload them
   without review. Your answer can be remembered in your settings.
