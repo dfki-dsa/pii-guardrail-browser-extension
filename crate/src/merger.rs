@@ -1,3 +1,4 @@
+use crate::regex_recognizers;
 use crate::types::{DetectionSource, EntityType, PiiSpan};
 
 /// Merge overlapping PII spans, keeping authoritative structured detections
@@ -39,6 +40,86 @@ pub fn merge_spans(mut spans: Vec<PiiSpan>) -> Vec<PiiSpan> {
     }
 
     merged
+}
+
+/// Bring back NER spans that lost to a phone pattern match although dropping
+/// them leaves part of the text uncovered.
+///
+/// The phone pattern only knows a few groupings, so it can match a piece of a
+/// longer number. `merge_spans` then prefers that piece over an NER span that
+/// has all of it, and the remaining digits stay readable. Other structured
+/// types have a checksum or a fixed shape and keep their precedence.
+///
+/// `ner_spans` must only hold spans that pass the confidence threshold. A span
+/// that is filtered out later would take the phone match with it.
+pub fn restore_ner_around_phones(merged: &mut Vec<PiiSpan>, mut ner_spans: Vec<PiiSpan>) {
+    ner_spans.sort_by(|a, b| {
+        (b.end - b.start)
+            .cmp(&(a.end - a.start))
+            .then(b.score.total_cmp(&a.score))
+    });
+
+    for ner in ner_spans {
+        // `merged` is sorted and free of overlaps, so the hits are contiguous.
+        let from = merged.partition_point(|span| span.end <= ner.start);
+        let to = merged.partition_point(|span| span.start < ner.end);
+        let hits = &merged[from..to];
+        if hits.is_empty() || !hits.iter().all(is_phone_match) {
+            continue;
+        }
+
+        if hits
+            .iter()
+            .all(|p| ner.start <= p.start && p.end <= ner.end)
+        {
+            if has_digit_outside(&ner, hits) {
+                merged.splice(from..to, [ner]);
+            }
+        } else if let [phone] = hits {
+            // The match ran on into a neighbouring entity, e.g. a house number.
+            // Cut it back if what is left still holds a phone number.
+            if let Some(phone) = cut_phone_back(phone, &ner) {
+                let pair = if phone.start < ner.start {
+                    [phone, ner]
+                } else {
+                    [ner, phone]
+                };
+                merged.splice(from..to, pair);
+            }
+        }
+    }
+}
+
+fn cut_phone_back(phone: &PiiSpan, ner: &PiiSpan) -> Option<PiiSpan> {
+    let (start, text) = if phone.start < ner.start && phone.end < ner.end {
+        let text = &phone.text[..ner.start - phone.start];
+        let text = text.trim_end_matches(|c: char| !c.is_ascii_digit());
+        (phone.start, text)
+    } else if ner.start < phone.start && ner.end < phone.end {
+        let text = &phone.text[ner.end - phone.start..];
+        let text = text.trim_start_matches(|c: char| !c.is_ascii_digit() && c != '+' && c != '(');
+        (phone.end - text.len(), text)
+    } else {
+        return None;
+    };
+
+    regex_recognizers::contains_phone_number(text).then(|| PiiSpan {
+        start,
+        end: start + text.len(),
+        text: text.to_string(),
+        ..phone.clone()
+    })
+}
+
+fn is_phone_match(span: &PiiSpan) -> bool {
+    span.source == DetectionSource::Regex && span.entity_type == EntityType::Phone
+}
+
+fn has_digit_outside(ner: &PiiSpan, phones: &[PiiSpan]) -> bool {
+    ner.text.bytes().enumerate().any(|(i, byte)| {
+        let pos = ner.start + i;
+        byte.is_ascii_digit() && !phones.iter().any(|p| (p.start..p.end).contains(&pos))
+    })
 }
 
 fn should_replace(existing: &PiiSpan, candidate: &PiiSpan) -> bool {
@@ -216,5 +297,76 @@ mod tests {
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].entity_type, EntityType::Organization);
         assert_eq!(result[0].source, DetectionSource::Ner);
+    }
+
+    fn found(
+        text: &str,
+        part: &str,
+        score: f64,
+        kind: EntityType,
+        source: DetectionSource,
+    ) -> PiiSpan {
+        let start = text.find(part).unwrap();
+        PiiSpan::new(
+            start,
+            start + part.len(),
+            kind,
+            score,
+            part.to_string(),
+            source,
+        )
+    }
+
+    /// Merge one phone pattern match with one NER span, as the pipeline does.
+    fn merge_phone_with_ner(phone: PiiSpan, ner: PiiSpan) -> Vec<PiiSpan> {
+        let mut merged = merge_spans(vec![phone, ner.clone()]);
+        restore_ner_around_phones(&mut merged, vec![ner]);
+        merged
+    }
+
+    // Issue 75, with the cut phone matches written out so that the merge is
+    // tested on its own. The scores cover both sort orders at equal starts.
+    #[test]
+    fn ner_span_with_the_whole_number_beats_a_cut_phone_match() {
+        for (whole, cut, kind) in [
+            ("67 370 597 990", "67 370 597", EntityType::Misc),
+            ("+49 (0)40 980 1293", "+49 (0)40 980", EntityType::Phone),
+            ("0151 22 44 66 81", "0151 22 44", EntityType::Phone),
+            ("1 212 555 1234", "212 555 1234", EntityType::Phone),
+        ] {
+            for ner_score in [0.94, 0.80] {
+                let result = merge_phone_with_ner(
+                    found(whole, cut, 0.85, EntityType::Phone, DetectionSource::Regex),
+                    found(whole, whole, ner_score, kind, DetectionSource::Ner),
+                );
+                assert_eq!(result.len(), 1, "got {result:?}");
+                assert_eq!(result[0].text, whole);
+                assert_eq!(result[0].source, DetectionSource::Ner);
+            }
+        }
+    }
+
+    #[test]
+    fn other_structured_types_still_beat_a_longer_ner_span() {
+        let text = "ref 77 15.01.1990";
+        let date = found(
+            text,
+            "15.01.1990",
+            0.6,
+            EntityType::Date,
+            DetectionSource::Regex,
+        );
+        let ner = found(
+            text,
+            "77 15.01.1990",
+            0.99,
+            EntityType::Misc,
+            DetectionSource::Ner,
+        );
+
+        let result = merge_phone_with_ner(date, ner);
+
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].entity_type, EntityType::Date);
     }
 }

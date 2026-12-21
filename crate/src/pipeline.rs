@@ -29,7 +29,7 @@ pub fn detect_with_external_spans(
     }
 
     // Stage 1: Regex recognizers
-    let mut regex_spans = regex_recognizers::detect_regex(text);
+    let mut regex_spans = regex_recognizers::detect_regex(text, config);
 
     // Stage 2: NER (if enabled and model is loaded)
     let mut ner_spans = if config.ner_enabled && ner::is_model_loaded() {
@@ -40,7 +40,7 @@ pub fn detect_with_external_spans(
     ner_spans.extend(valid_external_ner_spans(text, external_ner_spans));
 
     // Drop disabled entity types before they can shadow enabled spans in merging.
-    regex_spans.retain(|span| config.is_entity_type_enabled(span.entity_type));
+    // The regex recognizers already leave them out.
     ner_spans.retain(|span| config.is_entity_type_enabled(span.entity_type));
 
     // Stage 3: Checksum validation (filter out invalid regex matches)
@@ -59,7 +59,16 @@ pub fn detect_with_external_spans(
     );
 
     // Stage 5: Span merging (resolve overlaps)
-    let merged = merger::merge_spans(all_spans);
+    let confident_ner_spans = all_spans
+        .iter()
+        .filter(|span| {
+            span.source == DetectionSource::Ner
+                && span.score >= confidence_threshold_for(span, config)
+        })
+        .cloned()
+        .collect();
+    let mut merged = merger::merge_spans(all_spans);
+    merger::restore_ner_around_phones(&mut merged, confident_ner_spans);
 
     // Filter by source/type-aware confidence threshold
     merged
@@ -815,5 +824,230 @@ mod tests {
         );
         assert_detects("German", text, EntityType::IpAddress, "10.0.0.5");
         assert_detects("German", text, EntityType::Date, "15.01.1990");
+    }
+
+    fn assert_only_detection(result: &[PiiSpan], entity_type: EntityType, text: &str) {
+        assert_eq!(result.len(), 1, "got {result:?}");
+        assert_eq!(result[0].entity_type, entity_type);
+        assert_eq!(result[0].text, text);
+    }
+
+    // Issue 75, end to end.
+    #[test]
+    fn longer_numbers_are_covered_whole_with_and_without_ner() {
+        let cases = [
+            (
+                "Meine Steuer-ID lautet 67 370 597 990, bitte tragen Sie sie im Formular ein.",
+                "67 370 597 990",
+                Some((EntityType::Misc, 0.94)),
+            ),
+            (
+                "Sie erreichen Herrn Brandt unter +49 (0)40 980 1293 oder per E-Mail.",
+                "+49 (0)40 980 1293",
+                Some((EntityType::Phone, 1.0)),
+            ),
+            (
+                "Rückruf bitte an 0151 22 44 66 81, am besten nachmittags.",
+                "0151 22 44 66 81",
+                Some((EntityType::Phone, 1.0)),
+            ),
+            (
+                "Steueridentifikationsnummer: 12 345 678 901",
+                "12 345 678 901",
+                None,
+            ),
+        ];
+
+        for (text, number, ner) in cases {
+            assert_only_detection(&detect(text, &default_config()), EntityType::Phone, number);
+            if let Some((entity_type, score)) = ner {
+                let spans = vec![external_span(text, number, entity_type, score)];
+                let result = detect_with_external_spans(text, &default_config(), spans);
+                assert_eq!(result.len(), 1, "got {result:?}");
+                assert_eq!(result[0].text, number);
+            }
+        }
+    }
+
+    // " / " is not a separator the phone pattern knows, so only NER has the
+    // whole number and the merge decides.
+    #[test]
+    fn ner_span_covering_more_digits_beats_phone_pattern() {
+        let text = "Aktenzeichen 212 555 1234 / 77 liegt vor.";
+        let spans = vec![external_span(text, "212 555 1234 / 77", EntityType::Misc, 0.94)];
+
+        let result = detect_with_external_spans(text, &default_config(), spans);
+
+        assert_only_detection(&result, EntityType::Misc, "212 555 1234 / 77");
+    }
+
+    #[test]
+    fn covering_ner_span_below_its_threshold_does_not_remove_the_phone() {
+        let text = "Aktenzeichen 212 555 1234 / 77 liegt vor.";
+        let spans = vec![external_span(text, "212 555 1234 / 77", EntityType::Misc, 0.60)];
+
+        let result = detect_with_external_spans(text, &default_config(), spans);
+
+        assert_only_detection(&result, EntityType::Phone, "212 555 1234");
+    }
+
+    // The phone pattern may run on into a house number. That must not cost the
+    // address its own detection.
+    #[test]
+    fn address_directly_after_a_phone_number_is_kept() {
+        for phone in ["212-555-1234", "+49 (0)40 980 1293", "12 345 678 901"] {
+            let text = format!("Reach us: {phone} 12 Main Street");
+            let start = text.find("12 Main").unwrap();
+            let address = PiiSpan::new(
+                start,
+                text.len(),
+                EntityType::Address,
+                0.9,
+                text[start..].to_string(),
+                DetectionSource::Ner,
+            );
+
+            let result = detect_with_external_spans(&text, &default_config(), vec![address]);
+
+            assert_eq!(result.len(), 2, "got {result:?}");
+            assert!(has_span(&result, EntityType::Phone, phone));
+            assert!(has_span(&result, EntityType::Address, "12 Main Street"));
+        }
+    }
+
+    #[test]
+    fn ner_span_covering_a_phone_and_another_structured_match_changes_nothing() {
+        let text = "Kontakt 212-555-1234, a7@example.com";
+        let spans = vec![external_span(
+            text,
+            "212-555-1234, a7@example.com",
+            EntityType::Misc,
+            0.99,
+        )];
+
+        let result = detect_with_external_spans(text, &default_config(), spans);
+
+        assert_eq!(result.len(), 2, "got {result:?}");
+        assert!(has_span(&result, EntityType::Phone, "212-555-1234"));
+        assert!(has_span(&result, EntityType::Email, "a7@example.com"));
+    }
+
+    #[test]
+    fn ner_span_adding_no_digits_leaves_the_phone_match_in_place() {
+        let text = "Ruf an: Tel. 212-555-1234 bitte";
+        let spans = vec![external_span(text, "Tel. 212-555-1234", EntityType::Phone, 0.99)];
+
+        let result = detect_with_external_spans(text, &default_config(), spans);
+
+        assert_only_detection(&result, EntityType::Phone, "212-555-1234");
+    }
+
+    #[test]
+    fn address_directly_before_a_phone_number_is_kept() {
+        let text = "Hauptstr. 5 030 1234567 12 Main Street";
+        let spans = vec![
+            external_span(text, "Hauptstr. 5", EntityType::Address, 0.9),
+            external_span(text, "12 Main Street", EntityType::Address, 0.9),
+        ];
+
+        let result = detect_with_external_spans(text, &default_config(), spans);
+
+        assert_eq!(result.len(), 3, "got {result:?}");
+        assert!(has_span(&result, EntityType::Address, "Hauptstr. 5"));
+        assert!(has_span(&result, EntityType::Phone, "030 1234567"));
+        assert!(has_span(&result, EntityType::Address, "12 Main Street"));
+    }
+
+    #[test]
+    fn dotted_phone_number_is_not_cut_to_an_ip_address() {
+        assert_only_detection(
+            &detect("Tel. 06.12.34.56.78", &default_config()),
+            EntityType::Phone,
+            "06.12.34.56.78",
+        );
+        for ip in ["192.168.10.5", "10.12.34.56", "192.168.100.100"] {
+            let text = format!("Server {ip}.");
+            assert_only_detection(&detect(&text, &default_config()), EntityType::IpAddress, ip);
+        }
+    }
+
+    // "Call" boosts the phone score above the score of the other type.
+    #[test]
+    fn phone_pattern_does_not_take_pieces_of_other_detections() {
+        for (text, entity_type, whole) in [
+            (
+                "IBAN DE89 3704 0044 0532 0130 00 call me",
+                EntityType::Iban,
+                "DE89 3704 0044 0532 0130 00",
+            ),
+            (
+                "192.168.10.55/667 call me",
+                EntityType::IpAddress,
+                "192.168.10.55",
+            ),
+            (
+                "4111 1111 1111 1111 call me",
+                EntityType::CreditCard,
+                "4111 1111 1111 1111",
+            ),
+            ("1.2.1990 212 call me", EntityType::Date, "1.2.1990"),
+        ] {
+            assert_only_detection(&detect(text, &default_config()), entity_type, whole);
+        }
+    }
+
+    // The card pattern also matches "6789 4111 1111 1111" here.
+    #[test]
+    fn card_number_directly_after_an_ssn_is_covered() {
+        let text = "123-45-6789 4111 1111 1111 1111";
+
+        let result = detect(text, &default_config());
+
+        assert!(has_span(&result, EntityType::Ssn, "123-45-6789"));
+        assert!(has_span(&result, EntityType::Phone, "4111 1111 1111 1111"));
+    }
+
+    #[test]
+    fn card_number_directly_after_other_digits_is_covered() {
+        for text in [
+            "2488 4111 1111 1111 1111 10.0.0.5",
+            "call 207 4111 1111 1111 1111 15.01.1990",
+        ] {
+            let card = text.find("4111").unwrap();
+            let result = detect(text, &default_config());
+            for (pos, _) in text[card..card + 19].match_indices('1') {
+                let pos = card + pos;
+                assert!(
+                    result.iter().any(|s| (s.start..s.end).contains(&pos)),
+                    "digit at {pos} is visible in {text:?}, got {result:?}"
+                );
+            }
+        }
+    }
+
+    fn config_with(enabled: &[EntityType]) -> PipelineConfig {
+        PipelineConfig {
+            enabled_types: Some(enabled.to_vec()),
+            ..default_config()
+        }
+    }
+
+    #[test]
+    fn disabled_types_do_not_limit_phone_matches() {
+        // Also a valid SSN.
+        assert_only_detection(
+            &detect("Tel. 030-12-3456", &config_with(&[EntityType::Phone])),
+            EntityType::Phone,
+            "030-12-3456",
+        );
+    }
+
+    #[test]
+    fn disabled_phone_type_does_not_remove_other_matches() {
+        assert_only_detection(
+            &detect("06.12.34.56.78", &config_with(&[EntityType::IpAddress])),
+            EntityType::IpAddress,
+            "06.12.34.56",
+        );
     }
 }
