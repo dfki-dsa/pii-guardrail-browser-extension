@@ -895,14 +895,24 @@ mod tests {
     // address its own detection.
     #[test]
     fn address_directly_after_a_phone_number_is_kept() {
-        let text = "Reach us: 212-555-1234 12 Main Street";
-        let spans = vec![external_span(text, "12 Main Street", EntityType::Address, 0.9)];
+        for phone in ["212-555-1234", "+49 (0)40 980 1293", "12 345 678 901"] {
+            let text = format!("Reach us: {phone} 12 Main Street");
+            let start = text.find("12 Main").unwrap();
+            let address = PiiSpan::new(
+                start,
+                text.len(),
+                EntityType::Address,
+                0.9,
+                text[start..].to_string(),
+                DetectionSource::Ner,
+            );
 
-        let result = detect_with_external_spans(text, &default_config(), spans);
+            let result = detect_with_external_spans(&text, &default_config(), vec![address]);
 
-        assert_eq!(result.len(), 2, "got {result:?}");
-        assert!(has_span(&result, EntityType::Phone, "212-555-1234"));
-        assert!(has_span(&result, EntityType::Address, "12 Main Street"));
+            assert_eq!(result.len(), 2, "got {result:?}");
+            assert!(has_span(&result, EntityType::Phone, phone));
+            assert!(has_span(&result, EntityType::Address, "12 Main Street"));
+        }
     }
 
     #[test]

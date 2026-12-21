@@ -68,7 +68,10 @@ pub fn restore_ner_around_phones(merged: &mut Vec<PiiSpan>, mut ner_spans: Vec<P
             continue;
         }
 
-        if hits.iter().all(|p| ner.start <= p.start && p.end <= ner.end) {
+        if hits
+            .iter()
+            .all(|p| ner.start <= p.start && p.end <= ner.end)
+        {
             if has_digit_outside(&ner, hits) {
                 merged.splice(from..to, [ner]);
             }
@@ -78,7 +81,7 @@ pub fn restore_ner_around_phones(merged: &mut Vec<PiiSpan>, mut ner_spans: Vec<P
             if phone.start < ner.start && phone.end < ner.end {
                 let kept = phone.text[..ner.start - phone.start]
                     .trim_end_matches(|c: char| !c.is_ascii_digit());
-                if regex_recognizers::is_phone_number(kept) {
+                if regex_recognizers::starts_with_phone_number(kept) {
                     let mut phone = phone.clone();
                     phone.end = phone.start + kept.len();
                     phone.text.truncate(kept.len());
@@ -277,9 +280,22 @@ mod tests {
         assert_eq!(result[0].source, DetectionSource::Ner);
     }
 
-    fn found(text: &str, part: &str, score: f64, kind: EntityType, source: DetectionSource) -> PiiSpan {
+    fn found(
+        text: &str,
+        part: &str,
+        score: f64,
+        kind: EntityType,
+        source: DetectionSource,
+    ) -> PiiSpan {
         let start = text.find(part).unwrap();
-        PiiSpan::new(start, start + part.len(), kind, score, part.to_string(), source)
+        PiiSpan::new(
+            start,
+            start + part.len(),
+            kind,
+            score,
+            part.to_string(),
+            source,
+        )
     }
 
     /// Merge one phone pattern match with one NER span, as the pipeline does.
@@ -314,8 +330,20 @@ mod tests {
     #[test]
     fn other_structured_types_still_beat_a_longer_ner_span() {
         let text = "ref 77 15.01.1990";
-        let date = found(text, "15.01.1990", 0.6, EntityType::Date, DetectionSource::Regex);
-        let ner = found(text, "77 15.01.1990", 0.99, EntityType::Misc, DetectionSource::Ner);
+        let date = found(
+            text,
+            "15.01.1990",
+            0.6,
+            EntityType::Date,
+            DetectionSource::Regex,
+        );
+        let ner = found(
+            text,
+            "77 15.01.1990",
+            0.99,
+            EntityType::Misc,
+            DetectionSource::Ner,
+        );
 
         let result = merge_phone_with_ner(date, ner);
 

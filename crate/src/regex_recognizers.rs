@@ -109,6 +109,16 @@ static DETECTION_START_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!("^(?:{})", patterns.join("|"))).unwrap()
 });
 
+/// The first bytes of `text`, enough to recognize a detection that starts there.
+/// Without the limit, long digit runs would be scanned again for every group.
+fn lookahead(text: &str) -> &str {
+    let mut len = text.len().min(64);
+    while !text.is_char_boundary(len) {
+        len -= 1;
+    }
+    &text[..len]
+}
+
 /// Extend a phone match that ends at `end` over the digit groups that follow.
 ///
 /// PHONE_RE allows a fixed number of groups, so on longer numbers it stops
@@ -117,9 +127,12 @@ static DETECTION_START_RE: LazyLock<Regex> = LazyLock::new(|| {
 /// detection starts, so two numbers in a row stay two numbers.
 fn extend_over_digit_groups(text: &str, mut end: usize) -> usize {
     while let Some(group) = NEXT_DIGIT_GROUP_RE.find(&text[end..]) {
-        let digits = group.as_str().trim_start_matches(|c: char| !c.is_ascii_digit());
+        let digits = group
+            .as_str()
+            .trim_start_matches(|c: char| !c.is_ascii_digit());
         let has_separator = digits.len() < group.len();
-        if has_separator && DETECTION_START_RE.is_match(&text[end + group.len() - digits.len()..]) {
+        let rest = &text[end + group.len() - digits.len()..];
+        if has_separator && DETECTION_START_RE.is_match(lookahead(rest)) {
             break;
         }
         end += group.len();
@@ -133,9 +146,10 @@ fn is_full_match(pattern: &Regex, text: &str) -> bool {
         .is_some_and(|mat| mat.start() == 0 && mat.end() == text.len())
 }
 
-/// Whether `text` as a whole matches the phone pattern.
-pub fn is_phone_number(text: &str) -> bool {
-    is_full_match(&PHONE_RE, text)
+/// Whether `text` starts with a phone pattern match, possibly followed by the
+/// digit groups that `detect_regex` adds to it.
+pub fn starts_with_phone_number(text: &str) -> bool {
+    PHONE_RE.find(text).is_some_and(|mat| mat.start() == 0)
 }
 
 /// Run all regex recognizers against the input text.
@@ -441,14 +455,26 @@ mod tests {
     #[test]
     fn test_phone_match_never_stops_inside_a_run_of_digit_groups() {
         for (text, number) in [
-            ("Meine Steuer-ID lautet 67 370 597 990, bitte", "67 370 597 990"),
-            ("unter +49 (0)40 980 1293 oder per E-Mail", "+49 (0)40 980 1293"),
+            (
+                "Meine Steuer-ID lautet 67 370 597 990, bitte",
+                "67 370 597 990",
+            ),
+            (
+                "unter +49 (0)40 980 1293 oder per E-Mail",
+                "+49 (0)40 980 1293",
+            ),
             ("Rückruf an 0151 22 44 66 81, am besten", "0151 22 44 66 81"),
-            ("Steueridentifikationsnummer: 12 345 678 901", "12 345 678 901"),
+            (
+                "Steueridentifikationsnummer: 12 345 678 901",
+                "12 345 678 901",
+            ),
             ("Tel. +49 30 1234 5678901234.", "+49 30 1234 5678901234"),
             ("Tel. (030) 1234 5678 90.", "(030) 1234 5678 90"),
             ("Tel. 030 123456-78.", "030 123456-78"),
-            ("Tel. 0151\u{a0}22\u{a0}44\u{a0}66\u{a0}81.", "0151\u{a0}22\u{a0}44\u{a0}66\u{a0}81"),
+            (
+                "Tel. 0151\u{a0}22\u{a0}44\u{a0}66\u{a0}81.",
+                "0151\u{a0}22\u{a0}44\u{a0}66\u{a0}81",
+            ),
         ] {
             assert_eq!(phone_texts(text), [number], "in {text:?}");
         }
