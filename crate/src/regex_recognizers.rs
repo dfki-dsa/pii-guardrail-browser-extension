@@ -2,7 +2,7 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 use crate::checksum;
-use crate::types::{DetectionSource, EntityType, PiiSpan};
+use crate::types::{DetectionSource, EntityType, PiiSpan, PipelineConfig};
 
 /// A compiled regex recognizer for a specific PII type.
 struct Recognizer {
@@ -181,13 +181,19 @@ pub fn contains_phone_number(text: &str) -> bool {
 
 /// Run all regex recognizers against the input text.
 /// Returns candidate PII spans with their type and base confidence score.
-pub fn detect_regex(text: &str) -> Vec<PiiSpan> {
+///
+/// Disabled entity types are left out from the start, because the other types
+/// decide where a phone number may begin and end.
+pub fn detect_regex(text: &str, config: &PipelineConfig) -> Vec<PiiSpan> {
     let mut spans = Vec::new();
-    let mut phone_score = 0.0;
+    let mut phone_score = None;
 
     for recognizer in RECOGNIZERS {
+        if !config.is_entity_type_enabled(recognizer.entity_type) {
+            continue;
+        }
         if recognizer.entity_type == EntityType::Phone {
-            phone_score = recognizer.base_score;
+            phone_score = Some(recognizer.base_score);
             continue;
         }
         for mat in recognizer.pattern.find_iter(text) {
@@ -201,6 +207,10 @@ pub fn detect_regex(text: &str) -> Vec<PiiSpan> {
             ));
         }
     }
+
+    let Some(phone_score) = phone_score else {
+        return spans;
+    };
     spans.sort_by_key(|span| span.start);
 
     let phones: Vec<_> = detect_phone_ranges(text, &spans)
@@ -309,6 +319,10 @@ fn is_piece_of_dotted_phone(text: &str, span: &PiiSpan, phones: &[PiiSpan]) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn detect_regex(text: &str) -> Vec<PiiSpan> {
+        super::detect_regex(text, &PipelineConfig::default())
+    }
 
     #[test]
     fn test_email_detection() {

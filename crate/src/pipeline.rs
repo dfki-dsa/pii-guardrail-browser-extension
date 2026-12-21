@@ -29,7 +29,7 @@ pub fn detect_with_external_spans(
     }
 
     // Stage 1: Regex recognizers
-    let mut regex_spans = regex_recognizers::detect_regex(text);
+    let mut regex_spans = regex_recognizers::detect_regex(text, config);
 
     // Stage 2: NER (if enabled and model is loaded)
     let mut ner_spans = if config.ner_enabled && ner::is_model_loaded() {
@@ -40,7 +40,7 @@ pub fn detect_with_external_spans(
     ner_spans.extend(valid_external_ner_spans(text, external_ner_spans));
 
     // Drop disabled entity types before they can shadow enabled spans in merging.
-    regex_spans.retain(|span| config.is_entity_type_enabled(span.entity_type));
+    // The regex recognizers already leave them out.
     ner_spans.retain(|span| config.is_entity_type_enabled(span.entity_type));
 
     // Stage 3: Checksum validation (filter out invalid regex matches)
@@ -1023,5 +1023,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn config_with(enabled: &[EntityType]) -> PipelineConfig {
+        PipelineConfig {
+            enabled_types: Some(enabled.to_vec()),
+            ..default_config()
+        }
+    }
+
+    #[test]
+    fn disabled_types_do_not_limit_phone_matches() {
+        // Also a valid SSN.
+        assert_only_detection(
+            &detect("Tel. 030-12-3456", &config_with(&[EntityType::Phone])),
+            EntityType::Phone,
+            "030-12-3456",
+        );
+    }
+
+    #[test]
+    fn disabled_phone_type_does_not_remove_other_matches() {
+        assert_only_detection(
+            &detect("06.12.34.56.78", &config_with(&[EntityType::IpAddress])),
+            EntityType::IpAddress,
+            "06.12.34.56",
+        );
     }
 }
