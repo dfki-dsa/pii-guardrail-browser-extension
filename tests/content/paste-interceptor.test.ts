@@ -808,6 +808,61 @@ describe('PasteInterceptor', () => {
       });
     });
 
+    describe('when the editor draws inserted text late, as Lexical does', () => {
+      const setup = (draw: (run: () => void) => void) => {
+        const input = document.createElement('div');
+        input.setAttribute('contenteditable', 'true');
+        document.body.append(input);
+        const adapter = insertingAdapter(input);
+        const insertNow = adapter.insertText.bind(adapter);
+        adapter.insertText = (element: HTMLElement, text: string) => draw(() => insertNow(element, text));
+        return { input, interceptor: new PasteInterceptor(adapter, makeCallbacks()) };
+      };
+
+      it.each<[string, (run: () => void) => void]>([
+        ['a microtask later', (run) => queueMicrotask(run)],
+        ['some milliseconds later', (run) => void setTimeout(run, 16)],
+      ])('still swaps text that shows up %s', async (_name, draw) => {
+        const { input, interceptor } = setup(draw);
+
+        interceptor.pasteAnonymized(REPLACED);
+        expect(input.textContent).toBe('');
+        await new Promise((resolve) => setTimeout(resolve, 100));
+
+        await expect(interceptor.replaceInserted(REPLACED, ORIGINAL)).resolves.toBe(true);
+        expect(input.textContent).toBe(ORIGINAL);
+      });
+
+      it('restores the second of two identical pastes', async () => {
+        const { input, interceptor } = setup((run) => queueMicrotask(run));
+
+        interceptor.pasteAnonymized(REPLACED);
+        await Promise.resolve();
+        interceptor.pasteAnonymized(REPLACED);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(input.textContent).toBe(REPLACED + REPLACED);
+
+        await expect(interceptor.replaceInserted(REPLACED, ORIGINAL)).resolves.toBe(true);
+        expect(input.textContent).toBe(REPLACED + ORIGINAL);
+      });
+
+      it('leaves an earlier copy alone when the new one never shows up', async () => {
+        let drop = false;
+        const { input, interceptor } = setup((run) => { if (!drop) run(); });
+
+        interceptor.pasteAnonymized(REPLACED);
+        input.append(' and more');
+        drop = true;
+        interceptor.pasteAnonymized(`${REPLACED} and more text`);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+
+        await expect(
+          interceptor.replaceInserted(`${REPLACED} and more text`, ORIGINAL),
+        ).resolves.toBe(false);
+        expect(input.textContent).toBe(`${REPLACED} and more`);
+      });
+    });
+
     it('treats a swap for identical text as done only while the text is still there', async () => {
       const input = document.createElement('textarea');
       document.body.append(input);

@@ -192,21 +192,22 @@ export class AutoModeController {
    * What is looked for are the replacement tokens, not the pasted text as a
    * whole. An editor may reshape what it is given — turn a "- " line into a
    * list, a URL into a link — and the whole text then never matches even
-   * though the paste is plainly there; the tokens survive that. A paste that
-   * left nothing to look for at the outset is not watched at all: the notice
-   * then just runs out its time, which beats taking it down at once on a
-   * signal that was never there.
+   * though the paste is plainly there; the tokens survive that. They only count
+   * as gone once they have been seen: an editor may draw an insert a moment
+   * late, and a paste that never leaves anything to look for must not take the
+   * notice down on a signal that was never there. It then runs out its time.
    */
   private watchPresence(paste: UnreviewedPaste, onGone: () => void): () => void {
     const markers = paste.tokens.length > 0 ? paste.tokens : [paste.inserted];
-    if (!this.deps.composer.composerContainsAny(markers)) return () => undefined;
-
+    let seen = this.deps.composer.composerContainsAny(markers);
     let misses = 0;
     let timer: number | null = window.setInterval(() => {
       if (this.deps.composer.composerContainsAny(markers)) {
+        seen = true;
         misses = 0;
         return;
       }
+      if (!seen) return;
       misses += 1;
       if (misses >= PRESENCE_MISSES) onGone();
     }, PRESENCE_POLL_MS);
