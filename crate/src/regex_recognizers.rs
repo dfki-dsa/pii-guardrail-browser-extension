@@ -1,6 +1,7 @@
 use regex::Regex;
 use std::sync::LazyLock;
 
+use crate::checksum;
 use crate::types::{DetectionSource, EntityType, PiiSpan};
 
 /// A compiled regex recognizer for a specific PII type.
@@ -101,7 +102,11 @@ const RECOGNIZERS: &[Recognizer] = &[
 /// One more digit group after a phone match. No tabs or line breaks: those
 /// separate table cells and list entries, not parts of a number.
 static NEXT_DIGIT_GROUP_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[ \u{A0}\u{202F}\-.]?\d+\b").unwrap());
+    LazyLock::new(|| Regex::new(r"^[ \u{A0}\u{202F}\-./]?\d+\b").unwrap());
+
+/// One more digit group before a phone match, with the same separators.
+static PREVIOUS_DIGIT_GROUP_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?:\+|\b)\d+[ \u{A0}\u{202F}\-./]$").unwrap());
 
 /// Any recognizer pattern, anchored to the start of the text.
 static DETECTION_START_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -120,24 +125,47 @@ fn lookahead(text: &str) -> &str {
 }
 
 /// Extend a phone match that ends at `end` over the digit groups that follow.
+/// `text` must end where the next complete detection starts.
 ///
 /// PHONE_RE allows a fixed number of groups, so on longer numbers it stops
 /// early and would leave the last digits readable. Dropping such a match would
 /// expose the whole number instead. The extension stops where another
-/// detection starts, so two numbers in a row stay two numbers.
+/// detection starts, so two numbers in a row stay two numbers. A dot joins more
+/// tightly than that: `06.12.34.56.78` is one number, not a date and a rest.
 fn extend_over_digit_groups(text: &str, mut end: usize) -> usize {
     while let Some(group) = NEXT_DIGIT_GROUP_RE.find(&text[end..]) {
         let digits = group
             .as_str()
             .trim_start_matches(|c: char| !c.is_ascii_digit());
-        let has_separator = digits.len() < group.len();
+        let can_stop = digits.len() < group.len() && !group.as_str().starts_with('.');
         let rest = &text[end + group.len() - digits.len()..];
-        if has_separator && DETECTION_START_RE.is_match(lookahead(rest)) {
+        if can_stop && DETECTION_START_RE.is_match(lookahead(rest)) {
             break;
         }
         end += group.len();
     }
     end
+}
+
+/// Extend a phone match that begins at `start` over the digit groups before it,
+/// but not beyond `limit`, where the previous detection ends.
+fn extend_back_over_digit_groups(text: &str, limit: usize, mut start: usize) -> usize {
+    loop {
+        let mut from = limit.max(start.saturating_sub(32));
+        while !text.is_char_boundary(from) {
+            from += 1;
+        }
+        match PREVIOUS_DIGIT_GROUP_RE.find(&text[from..start]) {
+            // A match at a cut-off point may be the tail of a longer word.
+            Some(group) if group.start() > 0 || from == limit => start = from + group.start(),
+            _ => return start,
+        }
+    }
+}
+
+/// Whether the text goes on with one of `separators` and a digit.
+fn continues_with_digits(text: &str, separators: &[u8]) -> bool {
+    matches!(text.as_bytes(), [sep, digit, ..] if separators.contains(sep) && digit.is_ascii_digit())
 }
 
 fn is_full_match(pattern: &Regex, text: &str) -> bool {
@@ -146,42 +174,136 @@ fn is_full_match(pattern: &Regex, text: &str) -> bool {
         .is_some_and(|mat| mat.start() == 0 && mat.end() == text.len())
 }
 
-/// Whether `text` starts with a phone pattern match, possibly followed by the
-/// digit groups that `detect_regex` adds to it.
-pub fn starts_with_phone_number(text: &str) -> bool {
-    PHONE_RE.find(text).is_some_and(|mat| mat.start() == 0)
+/// Whether `text` contains a phone pattern match.
+pub fn contains_phone_number(text: &str) -> bool {
+    PHONE_RE.is_match(text)
 }
 
 /// Run all regex recognizers against the input text.
 /// Returns candidate PII spans with their type and base confidence score.
 pub fn detect_regex(text: &str) -> Vec<PiiSpan> {
     let mut spans = Vec::new();
+    let mut phone_score = 0.0;
 
     for recognizer in RECOGNIZERS {
-        let mut from = 0;
-        while let Some(mat) = recognizer.pattern.find_at(text, from) {
-            let mut end = mat.end();
-            if recognizer.entity_type == EntityType::Phone {
-                if is_full_match(&DATE_RE, mat.as_str()) {
-                    from = end;
-                    continue;
-                }
-                end = extend_over_digit_groups(text, end);
-            }
-            from = end;
-
+        if recognizer.entity_type == EntityType::Phone {
+            phone_score = recognizer.base_score;
+            continue;
+        }
+        for mat in recognizer.pattern.find_iter(text) {
             spans.push(PiiSpan::new(
                 mat.start(),
-                end,
+                mat.end(),
                 recognizer.entity_type,
                 recognizer.base_score,
-                text[mat.start()..end].to_string(),
+                mat.as_str().to_string(),
                 DetectionSource::Regex,
             ));
         }
     }
+    spans.sort_by_key(|span| span.start);
 
+    let phones: Vec<_> = detect_phone_ranges(text, &spans)
+        .into_iter()
+        .map(|(start, end)| {
+            PiiSpan::new(
+                start,
+                end,
+                EntityType::Phone,
+                phone_score,
+                text[start..end].to_string(),
+                DetectionSource::Regex,
+            )
+        })
+        .collect();
+
+    spans.retain(|span| !is_piece_of_dotted_phone(text, span, &phones));
+    spans.extend(phones);
     spans
+}
+
+/// Find phone numbers as byte ranges. `others` are the matches of all other
+/// recognizers, sorted by start.
+fn detect_phone_ranges(text: &str, others: &[PiiSpan]) -> Vec<(usize, usize)> {
+    let complete_starts: Vec<_> = others
+        .iter()
+        .filter(|other| is_complete_detection(text, other))
+        .map(|other| other.start)
+        // After a dot it is the tail of a dotted number, not a new detection.
+        .filter(|&start| !text[..start].ends_with('.'))
+        .collect();
+    let mut phones = Vec::new();
+    let mut from = 0;
+    let mut next_other = 0;
+    let mut others_end = 0;
+    let mut blocked_until = 0;
+
+    while let Some(mat) = PHONE_RE.find_at(text, from) {
+        while let Some(other) = others.get(next_other).filter(|o| o.start <= mat.start()) {
+            others_end = others_end.max(other.end);
+            // One that overlaps an earlier detection may lose to it in the merge.
+            if other.start >= from.max(blocked_until) && is_complete_detection(text, other) {
+                blocked_until = other.end;
+            }
+            next_other += 1;
+        }
+
+        // The year of a date or the middle of an IBAN does not start a phone
+        // number.
+        if mat.start() < blocked_until {
+            from = blocked_until;
+            continue;
+        }
+
+        if is_full_match(&DATE_RE, mat.as_str()) && !is_dotted_pairs(text, mat.start(), mat.end()) {
+            from = mat.end();
+            continue;
+        }
+
+        let next_complete = complete_starts.partition_point(|&start| start < mat.end());
+        let limit = complete_starts.get(next_complete).copied();
+        let end = extend_over_digit_groups(&text[..limit.unwrap_or(text.len())], mat.end());
+        let overlaps_other =
+            others_end > mat.start() || others.get(next_other).is_some_and(|o| o.start < mat.end());
+        let start = if overlaps_other {
+            mat.start()
+        } else {
+            extend_back_over_digit_groups(text, others_end.max(from), mat.start())
+        };
+        phones.push((start, end));
+        from = end;
+    }
+
+    phones
+}
+
+/// Whether `span` holds up on its own, so that no phone number can start in it.
+fn is_complete_detection(text: &str, span: &PiiSpan) -> bool {
+    let rest = &text[span.end..];
+    match span.entity_type {
+        EntityType::Date => !continues_with_digits(rest, b".-/"),
+        EntityType::IpAddress => !continues_with_digits(rest, b"."),
+        _ => checksum::validate(span),
+    }
+}
+
+/// Whether the date-like `text[start..end]` is the start of a number written in
+/// dotted pairs, such as `06.12.34.56.78`. A four-digit year makes it a date.
+fn is_dotted_pairs(text: &str, start: usize, end: usize) -> bool {
+    let groups = text[start..end].split('.');
+    groups.clone().count() == 3
+        && groups.clone().all(|group| group.len() == 2)
+        && continues_with_digits(&text[end..], b".")
+}
+
+/// `06.12.34.56.78` is a phone number, but its first groups look like an IP
+/// address or a date. Keeping those would leave the last groups readable.
+fn is_piece_of_dotted_phone(text: &str, span: &PiiSpan, phones: &[PiiSpan]) -> bool {
+    matches!(span.entity_type, EntityType::IpAddress | EntityType::Date)
+        && continues_with_digits(&text[span.end..], b".")
+        && phones
+            .get(phones.partition_point(|phone| phone.end <= span.start))
+            .is_some_and(|phone| phone.start <= span.start && span.end < phone.end)
 }
 
 #[cfg(test)]
@@ -502,6 +624,56 @@ mod tests {
             "212-555-1234 3rd floor",
         ] {
             assert_eq!(phone_texts(text), ["212-555-1234"], "in {text:?}");
+        }
+    }
+
+    #[test]
+    fn test_phone_match_includes_leading_digit_groups() {
+        for number in [
+            "1 212 555 1234",
+            "1-212-555-1234",
+            "0151/22 44 66 81",
+            "+49/151 22 44 66",
+            "1 234 567 890 123 45",
+            "030 123456/78",
+            "06.12.34.56.78",
+            "06.12.34.56.78.90",
+        ] {
+            assert_eq!(phone_texts(&format!("Tel. {number}, bitte")), [number]);
+        }
+    }
+
+    #[test]
+    fn test_phone_does_not_extend_back_into_other_text() {
+        for text in [
+            "1.2.1990 212-555-1234",
+            "15.01.1990 212-555-1234",
+            "10.0.0.5 212-555-1234",
+            "A12 212-555-1234",
+            "7\n212-555-1234",
+            "7\t212-555-1234",
+            "1. 212-555-1234",
+        ] {
+            assert_eq!(phone_texts(text), ["212-555-1234"], "in {text:?}");
+        }
+    }
+
+    #[test]
+    fn test_dates_next_to_digits_stay_dates() {
+        for (text, dates) in [
+            ("15.01.1990-20.01.1990", vec!["15.01.1990", "20.01.1990"]),
+            ("15.01.1990/2", vec!["15.01.1990"]),
+            ("1990-01-15 12345", vec!["1990-01-15"]),
+            ("Am 15.01.1990.", vec!["15.01.1990"]),
+        ] {
+            let spans = detect_regex(text);
+            let found: Vec<_> = spans
+                .iter()
+                .filter(|s| s.entity_type == EntityType::Date)
+                .map(|s| s.text.as_str())
+                .collect();
+            assert_eq!(found, dates, "in {text:?}");
+            assert!(phone_texts(text).is_empty(), "in {text:?}");
         }
     }
 }

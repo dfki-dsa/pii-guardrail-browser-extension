@@ -76,20 +76,39 @@ pub fn restore_ner_around_phones(merged: &mut Vec<PiiSpan>, mut ner_spans: Vec<P
                 merged.splice(from..to, [ner]);
             }
         } else if let [phone] = hits {
-            // The match ran on into the next entity, e.g. a house number. Cut
-            // it back if what is left is a phone number in its own right.
-            if phone.start < ner.start && phone.end < ner.end {
-                let kept = phone.text[..ner.start - phone.start]
-                    .trim_end_matches(|c: char| !c.is_ascii_digit());
-                if regex_recognizers::starts_with_phone_number(kept) {
-                    let mut phone = phone.clone();
-                    phone.end = phone.start + kept.len();
-                    phone.text.truncate(kept.len());
-                    merged.splice(from..to, [phone, ner]);
-                }
+            // The match ran on into a neighbouring entity, e.g. a house number.
+            // Cut it back if what is left still holds a phone number.
+            if let Some(phone) = cut_phone_back(phone, &ner) {
+                let pair = if phone.start < ner.start {
+                    [phone, ner]
+                } else {
+                    [ner, phone]
+                };
+                merged.splice(from..to, pair);
             }
         }
     }
+}
+
+fn cut_phone_back(phone: &PiiSpan, ner: &PiiSpan) -> Option<PiiSpan> {
+    let (start, text) = if phone.start < ner.start && phone.end < ner.end {
+        let text = &phone.text[..ner.start - phone.start];
+        let text = text.trim_end_matches(|c: char| !c.is_ascii_digit());
+        (phone.start, text)
+    } else if ner.start < phone.start && ner.end < phone.end {
+        let text = &phone.text[ner.end - phone.start..];
+        let text = text.trim_start_matches(|c: char| !c.is_ascii_digit() && c != '+' && c != '(');
+        (phone.end - text.len(), text)
+    } else {
+        return None;
+    };
+
+    regex_recognizers::contains_phone_number(text).then(|| PiiSpan {
+        start,
+        end: start + text.len(),
+        text: text.to_string(),
+        ..phone.clone()
+    })
 }
 
 fn is_phone_match(span: &PiiSpan) -> bool {

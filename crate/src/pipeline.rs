@@ -869,22 +869,22 @@ mod tests {
         }
     }
 
-    // "/" is not a separator the phone pattern knows, so only NER has the
+    // " / " is not a separator the phone pattern knows, so only NER has the
     // whole number and the merge decides.
     #[test]
     fn ner_span_covering_more_digits_beats_phone_pattern() {
-        let text = "Aktenzeichen 212 555 1234/77 liegt vor.";
-        let spans = vec![external_span(text, "212 555 1234/77", EntityType::Misc, 0.94)];
+        let text = "Aktenzeichen 212 555 1234 / 77 liegt vor.";
+        let spans = vec![external_span(text, "212 555 1234 / 77", EntityType::Misc, 0.94)];
 
         let result = detect_with_external_spans(text, &default_config(), spans);
 
-        assert_only_detection(&result, EntityType::Misc, "212 555 1234/77");
+        assert_only_detection(&result, EntityType::Misc, "212 555 1234 / 77");
     }
 
     #[test]
     fn covering_ner_span_below_its_threshold_does_not_remove_the_phone() {
-        let text = "Aktenzeichen 212 555 1234/77 liegt vor.";
-        let spans = vec![external_span(text, "212 555 1234/77", EntityType::Misc, 0.60)];
+        let text = "Aktenzeichen 212 555 1234 / 77 liegt vor.";
+        let spans = vec![external_span(text, "212 555 1234 / 77", EntityType::Misc, 0.60)];
 
         let result = detect_with_external_spans(text, &default_config(), spans);
 
@@ -940,5 +940,88 @@ mod tests {
         let result = detect_with_external_spans(text, &default_config(), spans);
 
         assert_only_detection(&result, EntityType::Phone, "212-555-1234");
+    }
+
+    #[test]
+    fn address_directly_before_a_phone_number_is_kept() {
+        let text = "Hauptstr. 5 030 1234567 12 Main Street";
+        let spans = vec![
+            external_span(text, "Hauptstr. 5", EntityType::Address, 0.9),
+            external_span(text, "12 Main Street", EntityType::Address, 0.9),
+        ];
+
+        let result = detect_with_external_spans(text, &default_config(), spans);
+
+        assert_eq!(result.len(), 3, "got {result:?}");
+        assert!(has_span(&result, EntityType::Address, "Hauptstr. 5"));
+        assert!(has_span(&result, EntityType::Phone, "030 1234567"));
+        assert!(has_span(&result, EntityType::Address, "12 Main Street"));
+    }
+
+    #[test]
+    fn dotted_phone_number_is_not_cut_to_an_ip_address() {
+        assert_only_detection(
+            &detect("Tel. 06.12.34.56.78", &default_config()),
+            EntityType::Phone,
+            "06.12.34.56.78",
+        );
+        for ip in ["192.168.10.5", "10.12.34.56", "192.168.100.100"] {
+            let text = format!("Server {ip}.");
+            assert_only_detection(&detect(&text, &default_config()), EntityType::IpAddress, ip);
+        }
+    }
+
+    // "Call" boosts the phone score above the score of the other type.
+    #[test]
+    fn phone_pattern_does_not_take_pieces_of_other_detections() {
+        for (text, entity_type, whole) in [
+            (
+                "IBAN DE89 3704 0044 0532 0130 00 call me",
+                EntityType::Iban,
+                "DE89 3704 0044 0532 0130 00",
+            ),
+            (
+                "192.168.10.55/667 call me",
+                EntityType::IpAddress,
+                "192.168.10.55",
+            ),
+            (
+                "4111 1111 1111 1111 call me",
+                EntityType::CreditCard,
+                "4111 1111 1111 1111",
+            ),
+            ("1.2.1990 212 call me", EntityType::Date, "1.2.1990"),
+        ] {
+            assert_only_detection(&detect(text, &default_config()), entity_type, whole);
+        }
+    }
+
+    // The card pattern also matches "6789 4111 1111 1111" here.
+    #[test]
+    fn card_number_directly_after_an_ssn_is_covered() {
+        let text = "123-45-6789 4111 1111 1111 1111";
+
+        let result = detect(text, &default_config());
+
+        assert!(has_span(&result, EntityType::Ssn, "123-45-6789"));
+        assert!(has_span(&result, EntityType::Phone, "4111 1111 1111 1111"));
+    }
+
+    #[test]
+    fn card_number_directly_after_other_digits_is_covered() {
+        for text in [
+            "2488 4111 1111 1111 1111 10.0.0.5",
+            "call 207 4111 1111 1111 1111 15.01.1990",
+        ] {
+            let card = text.find("4111").unwrap();
+            let result = detect(text, &default_config());
+            for (pos, _) in text[card..card + 19].match_indices('1') {
+                let pos = card + pos;
+                assert!(
+                    result.iter().any(|s| (s.start..s.end).contains(&pos)),
+                    "digit at {pos} is visible in {text:?}, got {result:?}"
+                );
+            }
+        }
     }
 }
