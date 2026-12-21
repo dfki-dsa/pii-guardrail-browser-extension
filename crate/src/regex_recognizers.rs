@@ -98,10 +98,44 @@ const RECOGNIZERS: &[Recognizer] = &[
     },
 ];
 
+/// One more digit group after a phone match. No tabs or line breaks: those
+/// separate table cells and list entries, not parts of a number.
+static NEXT_DIGIT_GROUP_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[ \u{A0}\u{202F}\-.]?\d+\b").unwrap());
+
+/// Any recognizer pattern, anchored to the start of the text.
+static DETECTION_START_RE: LazyLock<Regex> = LazyLock::new(|| {
+    let patterns: Vec<_> = RECOGNIZERS.iter().map(|r| r.pattern.as_str()).collect();
+    Regex::new(&format!("^(?:{})", patterns.join("|"))).unwrap()
+});
+
+/// Extend a phone match that ends at `end` over the digit groups that follow.
+///
+/// PHONE_RE allows a fixed number of groups, so on longer numbers it stops
+/// early and would leave the last digits readable. Dropping such a match would
+/// expose the whole number instead. The extension stops where another
+/// detection starts, so two numbers in a row stay two numbers.
+fn extend_over_digit_groups(text: &str, mut end: usize) -> usize {
+    while let Some(group) = NEXT_DIGIT_GROUP_RE.find(&text[end..]) {
+        let digits = group.as_str().trim_start_matches(|c: char| !c.is_ascii_digit());
+        let has_separator = digits.len() < group.len();
+        if has_separator && DETECTION_START_RE.is_match(&text[end + group.len() - digits.len()..]) {
+            break;
+        }
+        end += group.len();
+    }
+    end
+}
+
 fn is_full_match(pattern: &Regex, text: &str) -> bool {
     pattern
         .find(text)
         .is_some_and(|mat| mat.start() == 0 && mat.end() == text.len())
+}
+
+/// Whether `text` as a whole matches the phone pattern.
+pub fn is_phone_number(text: &str) -> bool {
+    is_full_match(&PHONE_RE, text)
 }
 
 /// Run all regex recognizers against the input text.
@@ -110,18 +144,24 @@ pub fn detect_regex(text: &str) -> Vec<PiiSpan> {
     let mut spans = Vec::new();
 
     for recognizer in RECOGNIZERS {
-        for mat in recognizer.pattern.find_iter(text) {
-            if recognizer.entity_type == EntityType::Phone && is_full_match(&DATE_RE, mat.as_str())
-            {
-                continue;
+        let mut from = 0;
+        while let Some(mat) = recognizer.pattern.find_at(text, from) {
+            let mut end = mat.end();
+            if recognizer.entity_type == EntityType::Phone {
+                if is_full_match(&DATE_RE, mat.as_str()) {
+                    from = end;
+                    continue;
+                }
+                end = extend_over_digit_groups(text, end);
             }
+            from = end;
 
             spans.push(PiiSpan::new(
                 mat.start(),
-                mat.end(),
+                end,
                 recognizer.entity_type,
                 recognizer.base_score,
-                mat.as_str().to_string(),
+                text[mat.start()..end].to_string(),
                 DetectionSource::Regex,
             ));
         }
@@ -386,5 +426,56 @@ mod tests {
         assert_eq!(phones[0].text, "+49 30 12345678");
 
         assert_no_mid_word_spans(text);
+    }
+
+    fn phone_texts(text: &str) -> Vec<String> {
+        detect_regex(text)
+            .into_iter()
+            .filter(|s| s.entity_type == EntityType::Phone)
+            .map(|s| s.text)
+            .collect()
+    }
+
+    // Issue 75: a match that stops between two digit groups leaves the rest of
+    // the number readable next to the placeholder.
+    #[test]
+    fn test_phone_match_never_stops_inside_a_run_of_digit_groups() {
+        for (text, number) in [
+            ("Meine Steuer-ID lautet 67 370 597 990, bitte", "67 370 597 990"),
+            ("unter +49 (0)40 980 1293 oder per E-Mail", "+49 (0)40 980 1293"),
+            ("Rückruf an 0151 22 44 66 81, am besten", "0151 22 44 66 81"),
+            ("Steueridentifikationsnummer: 12 345 678 901", "12 345 678 901"),
+            ("Tel. +49 30 1234 5678901234.", "+49 30 1234 5678901234"),
+            ("Tel. (030) 1234 5678 90.", "(030) 1234 5678 90"),
+            ("Tel. 030 123456-78.", "030 123456-78"),
+            ("Tel. 0151\u{a0}22\u{a0}44\u{a0}66\u{a0}81.", "0151\u{a0}22\u{a0}44\u{a0}66\u{a0}81"),
+        ] {
+            assert_eq!(phone_texts(text), [number], "in {text:?}");
+        }
+    }
+
+    #[test]
+    fn test_phone_extension_stops_before_the_next_detection() {
+        assert_eq!(
+            phone_texts("212-555-1234 212-555-5678"),
+            ["212-555-1234", "212-555-5678"]
+        );
+        assert_eq!(phone_texts("030 1234567 15.01.1990"), ["030 1234567"]);
+        assert_eq!(phone_texts("212-555-1234 10.0.0.5"), ["212-555-1234"]);
+        assert!(phone_texts("15.01.1990 12345").is_empty());
+        assert!(phone_texts("1990-01-15 10:30").is_empty());
+    }
+
+    #[test]
+    fn test_phone_extension_stays_on_the_line_and_out_of_words() {
+        for text in [
+            "212-555-1234\n42 people",
+            "212-555-1234\t42",
+            "212-555-1234, 42",
+            "212-555-1234. 42 people",
+            "212-555-1234 3rd floor",
+        ] {
+            assert_eq!(phone_texts(text), ["212-555-1234"], "in {text:?}");
+        }
     }
 }

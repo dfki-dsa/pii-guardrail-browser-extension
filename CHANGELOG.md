@@ -14,6 +14,7 @@ The project follows public beta release notes for `0.x` versions.
 - A scan that failed is no longer reported in a way that could be taken for a scan that found nothing. This matters for files: the document review holds a file whose scan failed and offers to retry, rather than treating it as clean. Review of pasted text is unchanged by this.
 - Document upload review needs no new browser permissions and no new sites. File contents are read in memory on your device, are not written to the extension's storage, and are not sent anywhere by the extension.
 - Known limits of the experimental document review: how well detection works on tables and structured data has not been measured and may be noticeably worse than on ordinary prose; a number stored in JSON that is replaced becomes text; and how each chat site wires its upload button has not yet been checked on the live sites, so on some pages the reviewed file may have to be saved and attached by hand.
+- Fixed long numbers being replaced only in part, so that their last digits stayed readable. A number written in several groups, such as `0151 22 44 66 81` or a German tax ID like `12 345 678 901`, was cut off after the first groups. The whole number is now replaced, with Local AI on or off. A number that is not a phone number can still be labelled as one.
 
 ## [0.5.2] - Public Beta
 
