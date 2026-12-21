@@ -6,6 +6,9 @@ Privacy Guardrail public beta support is scoped to Chrome desktop stable and:
 - `chat.openai.com`
 - `claude.ai`
 - `gemini.google.com`
+- `copilot.cloud.microsoft`
+- `www.perplexity.ai`
+- `chat.mistral.ai`
 
 ## Extension Looks Inactive
 

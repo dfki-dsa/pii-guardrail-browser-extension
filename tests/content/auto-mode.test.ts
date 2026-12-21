@@ -266,6 +266,17 @@ describe('auto-mode', () => {
       expect(toastHost()).not.toBeNull();
     });
 
+    it('leaves once the message was sent, also when the editor drew the paste late', () => {
+      deps.composer.composerContainsAny.mockReturnValueOnce(false);
+      controller.replace(ORIGINAL, [person, email]);
+      wait(1);
+
+      box.text = '';
+      wait(PRESENCE_MISSES);
+
+      expect(toastHost()).toBeNull();
+    });
+
     it('watches for the original text when nothing was replaced', () => {
       controller.replace(ORIGINAL, [unsure]);
       expect(toastHost()).not.toBeNull();

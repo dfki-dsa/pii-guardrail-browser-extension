@@ -61,6 +61,9 @@ SUPPORTED CHAT APPS
 • ChatGPT (chat.openai.com, chatgpt.com)
 • Claude (claude.ai)
 • Gemini (gemini.google.com)
+• Microsoft Copilot (copilot.cloud.microsoft)
+• Perplexity (www.perplexity.ai)
+• Mistral Le Chat (chat.mistral.ai)
 
 Generic or custom websites are not supported.
 
@@ -156,7 +159,7 @@ Used for visible extension workflows: opening Privacy/Support/Security and Optio
 ### Host permission justification (one combined entry)
 
 ```
-The extension only acts on four supported chat sites: chatgpt.com, chat.openai.com, claude.ai, and gemini.google.com. Host access is required to inject the paste-interception content script, the local review banner, and to expose packaged WebAssembly/ONNX runtime and model assets to those pages so detection can run locally. No other websites are matched, and no broad <all_urls> access is requested.
+The extension only acts on seven supported chat sites: chatgpt.com, chat.openai.com, claude.ai, gemini.google.com, copilot.cloud.microsoft, www.perplexity.ai, and chat.mistral.ai. Host access is required to inject the paste-interception content script, the local review banner, and to expose packaged WebAssembly/ONNX runtime and model assets to those pages so detection can run locally. No other websites are matched, and no broad <all_urls> access is requested.
 ```
 
 ### Remote code use

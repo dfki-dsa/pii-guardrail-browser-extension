@@ -224,8 +224,15 @@ export class GeminiLiveSurfaceDriver extends LiveSurfaceDriver {
   }
 }
 
+export class PerplexityLiveSurfaceDriver extends LiveSurfaceDriver {
+  constructor(page: Page) {
+    super('perplexity', page, 'https://www.perplexity.ai/');
+  }
+}
+
 export function createLiveSurfaceDriver(provider: ProviderName, page: Page): LiveSurfaceDriver {
   if (provider === 'chatgpt') return new ChatGptLiveSurfaceDriver(page);
   if (provider === 'claude') return new ClaudeLiveSurfaceDriver(page);
+  if (provider === 'perplexity') return new PerplexityLiveSurfaceDriver(page);
   return new GeminiLiveSurfaceDriver(page);
 }

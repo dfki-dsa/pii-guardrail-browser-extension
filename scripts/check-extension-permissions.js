@@ -6,6 +6,9 @@ const SUPPORTED_HOST_PERMISSIONS = [
   'https://chatgpt.com/*',
   'https://claude.ai/*',
   'https://gemini.google.com/*',
+  'https://copilot.cloud.microsoft/*',
+  'https://www.perplexity.ai/*',
+  'https://chat.mistral.ai/*',
 ];
 
 const REQUIRED_PERMISSIONS = ['storage', 'offscreen', 'tabs'];
