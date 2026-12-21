@@ -91,6 +91,19 @@ test('a message box the extension no longer recognises fails', async () => {
   });
 });
 
+test('a message box that loses blank lines fails', async () => {
+  const dropBlankLines =
+    "<script>document.querySelector('textarea').addEventListener('input', (event) => { event.target.value = event.target.value.replace(/\\n{2,}/g, '\\n'); });</script>";
+  await withPage(`${await fixture('chatgpt-web-mobile.html')}${dropBlankLines}`, async (browser) => {
+    const report = await checkSite(browser, site('chatgpt'), 'local', { scanTimeout: 8_000 });
+    const failed = report.checks.filter((check) => check.status === 'failed').map((check) => check.name);
+    expect(failed, renderSummary([report])).toEqual([
+      'a paste of several lines lands at the cursor, lines intact',
+      'auto-mode replaces, Undo restores several paragraphs once',
+    ]);
+  });
+});
+
 test('an extension that does nothing fails', async () => {
   await withPage(await fixture('perplexity.html'), async (browser) => {
     await browser.configure({ enabled: false });

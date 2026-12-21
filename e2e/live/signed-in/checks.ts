@@ -2,6 +2,7 @@ import type { Locator, Page } from '@playwright/test';
 import { clickExtensionShadowControl } from '../closed-shadow-control';
 import { discoverComposer } from '../composer';
 import type { SignedInBrowser } from './browser';
+import { messageLines } from './message-lines';
 import type { CheckResult, SiteReport } from './report';
 import type { Site } from './sites';
 
@@ -19,8 +20,6 @@ const WALL =
 class SiteBlocked extends Error {}
 
 const squash = (text: string): string => text.replace(/\s+/g, ' ').trim();
-/** The lines with something in them: how editors space paragraphs differs. */
-const lines = (text: string): string[] => text.split('\n').map(squash).filter(Boolean);
 const count = (text: string, part: string): number => text.split(part).length - 1;
 const tokens = (text: string): number => (text.match(TOKEN) ?? []).length;
 
@@ -67,6 +66,11 @@ class Composer {
       const html = element as HTMLTextAreaElement | HTMLElement;
       return 'value' in html ? String(html.value) : html.innerText || html.textContent || '';
     });
+  }
+
+  /** Line by line, blank lines included. */
+  lines(): Promise<string[]> {
+    return this.locator.evaluate(messageLines);
   }
 
   /** Carries its own clipboard payload, so the system clipboard is never touched. */
@@ -232,8 +236,8 @@ export async function checkSite(
       await page.locator(REVIEW).waitFor({ state: 'detached', timeout: 10_000 });
       await until(async () => tokens(await box.text()) === 1, 'the replacement did not reach the message box once');
       await page.waitForTimeout(200);
-      const got = JSON.stringify(lines((await box.text()).replace(TOKEN, '#')));
-      const wanted = JSON.stringify(['Before Hello,', 'write to # today.', 'Thanks after']);
+      const got = JSON.stringify((await box.lines()).map((line) => line.replace(TOKEN, '#')));
+      const wanted = JSON.stringify(['Before Hello,', '', 'write to # today.', 'Thanks after']);
       expectThat(got === wanted, `the message box holds ${got}`);
     }],
     ["the site's own message box is recognised", async () => {
@@ -250,8 +254,8 @@ export async function checkSite(
       await clickExtensionShadowControl(page, NOTICE, { id: 'pg-auto-undo-btn' });
       await until(async () => (await box.text()).includes(email(2)), 'Undo did not restore the original');
       await page.waitForTimeout(200);
-      const restored = lines(await box.text());
-      expectThat(JSON.stringify(restored) === JSON.stringify(lines(text)), `Undo left the text duplicated or incomplete: ${JSON.stringify(restored)}`);
+      const restored = JSON.stringify(await box.lines());
+      expectThat(restored === JSON.stringify(text.split('\n')), `Undo left the text duplicated or incomplete: ${restored}`);
     }],
     ['Review from the notice keeps one replacement', async () => {
       const box = await autoPaste(`Ask ${email(3)} for the file.`, 1, email(3));
