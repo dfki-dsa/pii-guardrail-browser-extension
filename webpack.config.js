@@ -148,7 +148,6 @@ module.exports = (_env = {}) => {
           { from: 'docs/assets/logo-privacy-guardrail-black.png', to: 'legal/logo-privacy-guardrail-black.png' },
           { from: 'src/assets', to: 'assets', globOptions: { ignore: ['**/.DS_Store'] } },
           { from: 'src/assets/fonts', to: 'fonts' },
-          { from: 'src/ui/banner/de-anon-banner.css', to: 'ui/banner/' },
           // Copy the generated wasm-bindgen binary asset for runtime loading.
           {
             from: 'crate/pkg/privacy_guardrail_wasm_bg.wasm',
