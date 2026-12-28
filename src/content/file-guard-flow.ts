@@ -110,6 +110,8 @@ interface Outcome {
   cleanPatternOnly: string[];
   /** Uploaded unchanged by the user's choice: unsupported, or "Upload original". */
   unreviewed: string[];
+  /** Office documents handed back as the text they were converted to. */
+  converted: string[];
   notUploaded: string[];
   tokens: Set<string>;
 }
@@ -210,6 +212,7 @@ export class FileGuardFlow {
       cleanFull: [],
       cleanPatternOnly: [],
       unreviewed: [],
+      converted: [],
       notUploaded: [],
       tokens: new Set(),
     };
@@ -317,11 +320,13 @@ export class FileGuardFlow {
       }
       if (scanned === 'original') {
         outcome.upload.push({ order, file });
-        outcome.unreviewed.push(prepared.name);
+        outcome.unreviewed.push(file.name);
         continue;
       }
 
-      if (scanned.spans.length === 0) {
+      // A converted Office document is always reviewed, even with nothing
+      // found: the user has to see that the text, not the document, goes up.
+      if (scanned.spans.length === 0 && !prepared.convertedFrom) {
         outcome.upload.push({ order, file });
         // "Nothing found" means less when Local AI did not take part in every
         // window of the scan; the final notice has to be able to say so.
@@ -335,6 +340,7 @@ export class FileGuardFlow {
           format: prepared.format,
           fallbackPlainText: prepared.doc.fallbackPlainText,
           ...(prepared.doc.fallbackReason ? { fallbackReason: prepared.doc.fallbackReason } : {}),
+          ...(prepared.convertedFrom ? { convertedFrom: prepared.convertedFrom } : {}),
           nerParticipated: scanned.nerParticipated,
           segments: prepared.segments,
           spans: scanned.spans,
@@ -373,9 +379,11 @@ export class FileGuardFlow {
         outcome.notUploaded.push(prepared.name);
         continue;
       }
-      if (decision.action === 'upload-original' || decision.spans.length === 0) {
+      // Nothing selected in a converted document still sends the converted
+      // text, never the original package, unless that was the choice made.
+      if (decision.action === 'upload-original' || (decision.spans.length === 0 && !prepared.convertedFrom)) {
         outcome.upload.push({ order, file });
-        outcome.unreviewed.push(prepared.name);
+        outcome.unreviewed.push(file.name);
         continue;
       }
 
@@ -429,8 +437,10 @@ export class FileGuardFlow {
 
         // A file held back for a clash is still offered as a copy to save,
         // and its placeholders have to be in the vault for that copy to be
-        // restorable.
-        if ((rebuild.outputs.length === 0 && rebuild.clashed.length === 0) || !rebuild.vault) {
+        // restorable. A file with nothing replaced, such as a converted
+        // document with nothing found, put nothing in the vault.
+        const replaced = rebuild.outputs.some((output) => output.replacedCount > 0) || rebuild.clashed.length > 0;
+        if (!replaced || !rebuild.vault) {
           committed = rebuild;
           break;
         }
@@ -473,16 +483,16 @@ export class FileGuardFlow {
         else cleared.push(output);
       }
 
-      if (cleared.length > 0) {
-        // The rebuild worked on a copy of the conversation map taken before
-        // the vault was saved. A paste confirmed during that save, or a
-        // conversation loaded, changed the live map since: the mappings of
-        // the files that are going to the page are added to it, rather than
-        // the old copy put back. A file held back adds nothing.
-        const mappings: Record<string, string> = {};
-        for (const output of cleared) {
-          for (const [token, original] of output.meanings) mappings[token] = original;
-        }
+      // The rebuild worked on a copy of the conversation map taken before
+      // the vault was saved. A paste confirmed during that save, or a
+      // conversation loaded, changed the live map since: the mappings of
+      // the files that are going to the page are added to it, rather than
+      // the old copy put back. A file held back adds nothing.
+      const mappings: Record<string, string> = {};
+      for (const output of cleared) {
+        for (const [token, original] of output.meanings) mappings[token] = original;
+      }
+      if (Object.keys(mappings).length > 0) {
         const live = this.deps.getEntityMap();
         live.adoptMissing(new EntityMap(mappings));
         this.deps.commitEntityMap(live);
@@ -492,6 +502,8 @@ export class FileGuardFlow {
         outcome.sanitized.push(output.file);
         outcome.replacedCount += output.replacedCount;
         for (const token of output.meanings.keys()) outcome.tokens.add(token);
+        const source = output.entry.prepared.convertedFrom?.sourceName;
+        if (source) outcome.converted.push(`${source} as ${output.file.name}`);
       }
 
       // Asked only now, with the vault saved: a dialog left open between the
@@ -639,7 +651,7 @@ export class FileGuardFlow {
     );
     if (choice === 'upload-original') {
       outcome.upload.push({ order: entry.order, file: entry.file });
-      outcome.unreviewed.push(entry.prepared.name);
+      outcome.unreviewed.push(entry.file.name);
     } else {
       outcome.notUploaded.push(entry.prepared.name);
     }
@@ -831,6 +843,10 @@ export class FileGuardFlow {
       parts.push(
         `⚠ Pattern detection found nothing in ${listNames(outcome.cleanPatternOnly)}. Local AI did not run, so names, places, and addresses were not checked`,
       );
+    }
+    if (outcome.converted.length > 0) {
+      // Converted, not redacted: the document's formatting and metadata are not in what went up.
+      parts.push(`📄 ${listNames(outcome.converted)} converted to text; formatting not kept`);
     }
     if (outcome.unreviewed.length > 0) {
       parts.push(`⚠ ${listNames(outcome.unreviewed)} uploaded as it is, not sanitized`);

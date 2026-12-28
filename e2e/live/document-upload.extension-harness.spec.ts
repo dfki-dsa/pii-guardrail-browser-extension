@@ -3,6 +3,7 @@ import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { clickExtensionShadowControl } from './closed-shadow-control';
 import { ExtensionHarness } from './harness';
+import { buildZip, wordDocument } from '../../tests/shared/file-formats/office-fixtures';
 
 /**
  * Document upload guard against the built extension in real Chromium.
@@ -183,6 +184,41 @@ test('attached file input: the page receives the sanitized file exactly once and
     // Not once, by any route the page listens on.
     expect(JSON.stringify(everything)).not.toContain(SENTINEL);
     expect(await page.locator('.chip').allTextContents()).toEqual(['contacts.csv', 'export.json']);
+  });
+});
+
+test('a Word document: the page receives the converted Markdown with the sentinel replaced, and never the .docx', async () => {
+  const html = fixture('<input id="upload" type="file" multiple>', 'window.__showNames = true;');
+  // A real, deflated package, so the extension's own DecompressionStream path runs in Chromium.
+  const docx = buildZip([
+    { name: '[Content_Types].xml', data: '<Types/>', method: 8 },
+    {
+      name: 'word/document.xml',
+      data: wordDocument(`<w:p><w:r><w:t>Contact: </w:t></w:r><w:r><w:t>${SENTINEL}</w:t></w:r></w:p>`),
+      method: 8,
+    },
+  ]);
+
+  await withFixture(html, async (page) => {
+    await page.setInputFiles('#upload', {
+      name: 'report.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      buffer: Buffer.from(docx),
+    });
+    await approveReview(page);
+    await expect.poll(async () => (await seen(page)).filter((file) => file.via === 'change').length).toBe(1);
+
+    // Give a double attach time to show itself before counting.
+    await page.waitForTimeout(3500);
+    const everything = await seen(page);
+    const changes = everything.filter((file) => file.via === 'change');
+
+    expect(changes.map((file) => file.name)).toEqual(['report.md']);
+    expect(changes[0].text).toBe('Contact: [EMAIL_1]\n');
+    // Neither the sentinel nor the package itself reached the page by any route.
+    expect(JSON.stringify(everything)).not.toContain(SENTINEL);
+    expect(everything.some((file) => file.name.endsWith('.docx') || file.text.startsWith('PK'))).toBe(false);
+    expect(await page.locator('.chip').allTextContents()).toEqual(['report.md']);
   });
 });
 

@@ -37,6 +37,9 @@ export {
   startsWithFormulaTrigger,
 } from './csv-codec';
 export { parseJson, rebuildJson, verifyJsonEquivalence } from './json-codec';
+export * from './zip-reader';
+export { extractDocx, type OfficeExtractResult } from './docx-extract';
+export { extractXlsx, MAX_XLSX_COLS, MAX_XLSX_ROWS } from './xlsx-extract';
 
 /** Parse decoded text into segments by format. Never throws on malformed input. */
 export function parseDocument(format: FileFormat, source: string): ParsedDocument {
