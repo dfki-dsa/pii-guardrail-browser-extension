@@ -160,6 +160,10 @@ module.exports = (_env = {}) => {
             from: 'node_modules/pdfjs-dist/build/pdf.worker.min.mjs',
             to: 'vendor/pdfjs/pdf.worker.min.mjs',
           },
+          {
+            from: 'node_modules/pdfjs-dist/cmaps',
+            to: 'vendor/pdfjs/cmaps',
+          },
           ...getNerAssetCopyPatterns(__dirname),
         ],
       }),

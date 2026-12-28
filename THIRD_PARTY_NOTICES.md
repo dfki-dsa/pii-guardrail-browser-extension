@@ -38,7 +38,7 @@ The extension bundles JavaScript dependencies from `package.json` and
 | `flatbuffers` | `25.9.23` | Apache-2.0 | Runtime serialization support used by ONNX-related dependencies. |
 | `long` | `5.3.2` | Apache-2.0 | Integer support used by runtime dependencies. |
 | `tslib` | `2.8.1` | 0BSD | TypeScript helper runtime. |
-| `pdfjs-dist` | `4.10.38` | Apache-2.0 | Browser-side PDF text, annotation, and form-field extraction (`vendor/pdfjs/pdf.worker.min.mjs`). |
+| `pdfjs-dist` | `4.10.38` | Apache-2.0 | Browser-side PDF text, annotation, and form-field extraction (`vendor/pdfjs/pdf.worker.min.mjs`, `vendor/pdfjs/cmaps/`). |
 
 Additional transitive runtime packages are recorded in `package-lock.json`.
 If the lockfile changes, this section must be checked against the new runtime

@@ -4,7 +4,7 @@ import { MAX_FILE_GUARD_BYTES, MAX_PDF_GUARD_BYTES } from '../../src/shared/file
 const PDF_BYTES = new TextEncoder().encode('%PDF-1.7\n1 0 obj<<>>endobj\n%%EOF\n');
 
 interface FakePageSpec {
-  items?: Array<{ str: string; hasEOL?: boolean; height?: number; transform?: number[] }>;
+  items?: Array<{ str: string; hasEOL?: boolean; width?: number; height?: number; transform?: number[] }>;
   annotations?: Array<Record<string, unknown>>;
 }
 
@@ -112,12 +112,31 @@ describe('extractPdfText', () => {
     expect(mock.destroyed()).toBe(true);
     expect(mock.cleanedPages()).toBe(1);
     expect(mock.lastParams()).toMatchObject({
+      cMapPacked: true,
       isEvalSupported: false,
       useWorkerFetch: false,
       disableAutoFetch: true,
       disableFontFace: true,
       useSystemFonts: false,
     });
+    expect(String(mock.lastParams()?.cMapUrl)).toContain('vendor/pdfjs/cmaps/');
+  });
+
+  test('joins adjacent font-split runs without inserting a space inside emails', async () => {
+    const mock = makeLoader([
+      {
+        items: [
+          { str: 'Contact', width: 42, height: 12, transform: [1, 0, 0, 1, 50, 700] },
+          { str: 'jane@', width: 30, height: 12, transform: [1, 0, 0, 1, 96, 700] },
+          // Adjacent font change at x = 96 + 30 = 126 (gap = 0): must NOT insert a space.
+          { str: 'example.com', width: 65, height: 12, transform: [1, 0, 0, 1, 126, 700] },
+        ],
+      },
+    ]);
+
+    const result = await extractPdfText(PDF_BYTES, mock.loader);
+
+    expect(result.ok && result.text).toBe('Contact jane@example.com\n');
   });
 
   test('extracts multi-page PDFs with page headings, annotation notes, and AcroForm field values', async () => {
@@ -158,10 +177,17 @@ describe('extractPdfText', () => {
     expect(mock.destroyed()).toBe(true);
   });
 
-  test('refuses scanned/image-only PDFs with empty-pdf instead of reporting them clean', async () => {
-    const mock = makeLoader([{ items: [{ str: '   ' }] }, { items: [] }]);
-    expect(await extractPdfText(PDF_BYTES, mock.loader)).toEqual({ ok: false, reason: 'empty-pdf' });
-    expect(mock.destroyed()).toBe(true);
+  test('refuses scanned/image-only PDFs with empty-pdf even when notes or form fields exist', async () => {
+    const emptyMock = makeLoader([{ items: [{ str: '   ' }] }, { items: [] }]);
+    expect(await extractPdfText(PDF_BYTES, emptyMock.loader)).toEqual({ ok: false, reason: 'empty-pdf' });
+    expect(emptyMock.destroyed()).toBe(true);
+
+    const annotatedScan = makeLoader(
+      [{ items: [], annotations: [{ contentsObj: { str: 'Reviewer note' } }] }],
+      { fieldObjects: { Name: [{ value: 'Jane Doe' }] } },
+    );
+    expect(await extractPdfText(PDF_BYTES, annotatedScan.loader)).toEqual({ ok: false, reason: 'empty-pdf' });
+    expect(annotatedScan.destroyed()).toBe(true);
   });
 
   test('maps PasswordException to encrypted and other load failures to invalid-pdf', async () => {

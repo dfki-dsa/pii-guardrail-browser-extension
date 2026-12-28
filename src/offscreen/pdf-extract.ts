@@ -53,6 +53,7 @@ export function hasPdfHeader(bytes: Uint8Array): boolean {
 interface TextItemLike {
   str?: string;
   hasEOL?: boolean;
+  width?: number;
   height?: number;
   transform?: number[];
 }
@@ -72,6 +73,7 @@ function formatPageText(items: readonly TextItemLike[], budget: number): string 
   const parts: string[] = [];
   let length = 0;
   let lastY: number | null = null;
+  let lastRightX: number | null = null;
   let lastHeight = 12;
   let endedWithSpace = true;
   let trailingNewlines = 0;
@@ -93,28 +95,37 @@ function formatPageText(items: readonly TextItemLike[], budget: number): string 
 
   for (const item of items) {
     const raw = typeof item.str === 'string' ? item.str : '';
+    const x = Array.isArray(item.transform) && typeof item.transform[4] === 'number' ? item.transform[4] : null;
     const y = Array.isArray(item.transform) && typeof item.transform[5] === 'number' ? item.transform[5] : null;
+    const width = typeof item.width === 'number' && item.width >= 0 ? item.width : null;
     const height = typeof item.height === 'number' && item.height > 0 ? item.height : lastHeight;
 
     if (raw.length > 0 && lastY !== null && y !== null) {
       const dy = Math.abs(y - lastY);
       if (dy > height * 1.6) {
         if (trailingNewlines < 2 && !push('\n'.repeat(2 - trailingNewlines))) return null;
+        lastRightX = null;
       } else if (dy > height * 0.45) {
         if (trailingNewlines < 1 && !push('\n')) return null;
+        lastRightX = null;
       } else if (!endedWithSpace && !/^\s/.test(raw)) {
-        if (!push(' ')) return null;
+        // Only insert a space when there is a real horizontal gap; adjacent
+        // font-change runs (such as `jane@` + `example.com`) stay joined.
+        const hasGap = lastRightX === null || x === null ? true : x - lastRightX > height * 0.15;
+        if (hasGap && !push(' ')) return null;
       }
     }
 
     if (raw.length > 0) {
       if (!push(raw)) return null;
       if (y !== null) lastY = y;
+      lastRightX = x !== null && width !== null ? x + width : null;
       lastHeight = height;
     }
 
     if (item.hasEOL && trailingNewlines === 0) {
       if (!push('\n')) return null;
+      lastRightX = null;
     }
   }
 
@@ -192,10 +203,16 @@ export async function extractPdfText(
   let loadingTask: ReturnType<typeof pdfjsLib.getDocument> | null = null;
   let pdf: Awaited<ReturnType<typeof pdfjsLib.getDocument>['promise']> | null = null;
 
+  const cMapUrl =
+    typeof chrome !== 'undefined' && typeof chrome.runtime?.getURL === 'function'
+      ? chrome.runtime.getURL('vendor/pdfjs/cmaps/')
+      : undefined;
+
   try {
     loadingTask = loader.getDocument({
       // Copy so transferring to the PDF.js worker does not detach caller bytes.
       data: bytes.slice(),
+      ...(cMapUrl ? { cMapUrl, cMapPacked: true } : {}),
       isEvalSupported: false,
       useWorkerFetch: false,
       disableAutoFetch: true,
@@ -222,6 +239,7 @@ export async function extractPdfText(
 
     const pages: Array<{ number: number; text: string }> = [];
     const seenFields = new Set<string>();
+    let hasPageText = false;
     let remaining = MAX_FILE_GUARD_BYTES;
 
     for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
@@ -230,6 +248,7 @@ export async function extractPdfText(
         const textContent = await page.getTextContent();
         const body = formatPageText(textContent.items as TextItemLike[], remaining);
         if (body === null) return { ok: false, reason: 'oversized' };
+        if (body.length > 0) hasPageText = true;
 
         let annotLines: string[] = [];
         try {
@@ -273,7 +292,9 @@ export async function extractPdfText(
       }
     }
 
-    if (pages.length === 0 && extraFields.length === 0) {
+    // A scanned PDF that only has reviewer notes or form fields still lacks a
+    // page text layer and must be refused as empty-pdf rather than exported.
+    if (!hasPageText) {
       return { ok: false, reason: 'empty-pdf' };
     }
 
