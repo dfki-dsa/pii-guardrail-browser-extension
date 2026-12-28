@@ -31,12 +31,13 @@
 		<div class="info">
 			<span class="row-label">Review attached documents</span>
 			<p class="hint">
-				When on, a <code>.txt</code>, <code>.md</code>, <code>.csv</code>, <code>.json</code>, <code>.docx</code>
-				or <code>.xlsx</code> file you attach, drop or paste on a supported chat site is held, scanned on this
-				device and shown for review before it reaches the page. A text file is rebuilt with the selected items
-				replaced; everything else in it stays as it was. A <code>.docx</code> or <code>.xlsx</code> is converted
-				to text (<code>.md</code> or <code>.csv</code>) and the text is uploaded; formatting, images and metadata
-				are not kept. Follows the master protection toggle. Off by default.
+				When on, a <code>.txt</code>, <code>.md</code>, <code>.csv</code>, <code>.json</code>, <code>.docx</code>,
+				<code>.xlsx</code> or <code>.pdf</code> file you attach, drop or paste on a supported chat site is held,
+				scanned on this device and shown for review before it reaches the page. A text file is rebuilt with the
+				selected items replaced; everything else in it stays as it was. A <code>.docx</code>, <code>.xlsx</code>
+				or text-layer <code>.pdf</code> is converted to text (<code>.md</code> or <code>.csv</code>) and the text
+				is uploaded; formatting, images and metadata are not kept. Follows the master protection toggle. Off by
+				default.
 			</p>
 			<p class="hint">
 				Detection in tables and structured data has not been measured and may miss more than it does in prose.
@@ -51,9 +52,9 @@
 		<div class="info">
 			<span class="row-label">Documents that cannot be reviewed</span>
 			<p class="hint">
-				PDF, older or macro-enabled Office files (<code>.doc</code>, <code>.xls</code>, <code>.docm</code>,
-				<code>.xlsm</code>), password-protected documents, files over the size limit, and text that is not UTF-8
-				or UTF-16.
+				Scanned PDFs without a text layer, older or macro-enabled Office files (<code>.doc</code>,
+				<code>.xls</code>, <code>.docm</code>, <code>.xlsm</code>), password-protected documents, files over the
+				size limit, and text that is not UTF-8 or UTF-16.
 			</p>
 		</div>
 		<select

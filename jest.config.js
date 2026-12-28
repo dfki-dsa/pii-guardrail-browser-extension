@@ -13,6 +13,7 @@ module.exports = {
   // (overlay.ts) loads cleanly; the lifecycle paths exercised by the
   // existing tests don't need a real Svelte renderer.
   moduleNameMapper: {
+    '^pdfjs-dist$': '<rootDir>/tests/mocks/pdfjs-stub.ts',
     '^svelte$': '<rootDir>/tests/mocks/svelte-stub.ts',
     '^svelte/store$': '<rootDir>/tests/mocks/svelte-store-stub.ts',
     '\\.svelte$': '<rootDir>/tests/mocks/svelte-component-stub.ts',

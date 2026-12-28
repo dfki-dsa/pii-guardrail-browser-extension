@@ -178,6 +178,21 @@ export interface PiiResultResponse {
   };
 }
 
+export interface ExtractPdfTextRequest {
+  type: 'EXTRACT_PDF_TEXT';
+  payload: {
+    /** Base64-encoded PDF bytes (capped at `MAX_PDF_GUARD_BYTES`). */
+    bytesBase64: string;
+  };
+}
+
+export interface PdfTextResultResponse {
+  type: 'PDF_TEXT_RESULT';
+  payload:
+    | { ok: true; format: 'md'; extension: '.md'; mimeType: 'text/markdown'; text: string }
+    | { ok: false; reason: 'encrypted' | 'invalid-pdf' | 'empty-pdf' | 'oversized' };
+}
+
 export interface GetNerStatusRequest {
   type: 'GET_NER_STATUS';
   payload?: {
@@ -454,6 +469,8 @@ export type Message =
   | CancelDetectionRequest
   | DetectionCanceledResponse
   | PiiResultResponse
+  | ExtractPdfTextRequest
+  | PdfTextResultResponse
   | GetNerStatusRequest
   | NerStatusResponse
   | NerStatusChangedBroadcast

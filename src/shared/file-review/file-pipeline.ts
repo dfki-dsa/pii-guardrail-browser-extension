@@ -12,6 +12,7 @@ import {
   scanSegmentsFor,
   splitFilename,
   verifyEquivalence,
+  type ConvertedSourceFormat,
   type DecodedText,
   type DetectPiiFn,
   type FileFormat,
@@ -28,6 +29,8 @@ import type {
   CancelDetectionRequest,
   DetectPiiRequest,
   DetectionCanceledResponse,
+  ExtractPdfTextRequest,
+  PdfTextResultResponse,
   PiiResultResponse,
   Settings,
 } from '../message-types';
@@ -45,8 +48,8 @@ export interface PreparedFile {
   /** The document's segments, then the file name's. What `scanDocument` is given. */
   segments: Segment[];
   filenameSegmentIndex: number | null;
-  /** Set when an Office document was converted to this text; `name` is then the output name. */
-  convertedFrom?: { sourceFormat: OfficeFormat; sourceName: string };
+  /** Set when an Office or PDF document was converted to this text; `name` is then the output name. */
+  convertedFrom?: { sourceFormat: ConvertedSourceFormat; sourceName: string };
 }
 
 export type PrepareResult =
@@ -82,7 +85,9 @@ export function readFileBytes(file: Blob): Promise<Uint8Array> {
 export function prepareFileFromBytes(file: FileLike, bytes: Uint8Array): PrepareResult {
   const classified = classifyUploadFile(file, bytes);
   if (classified.kind === 'image') return { kind: 'image' };
-  if (classified.kind === 'office') return { kind: 'unsupported', reason: 'unsupported-type' };
+  if (classified.kind === 'office' || classified.kind === 'pdf') {
+    return { kind: 'unsupported', reason: 'unsupported-type' };
+  }
   if (classified.kind === 'unsupported') return classified;
   if (!classified.decoded) return { kind: 'unsupported', reason: 'encoding' };
 
@@ -135,14 +140,77 @@ export async function prepareOfficeFromBytes(
   };
 }
 
-export async function prepareFile(file: File): Promise<PrepareResult> {
+export type PdfExtractFn = (bytes: Uint8Array) => Promise<PdfTextResultResponse['payload']>;
+
+/** Encode raw bytes as base64 in chunks so large buffers never overflow the call stack. */
+export function encodeBase64Bytes(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 8192;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+/** Send PDF bytes to the extension's offscreen document for local text extraction. */
+export function createRuntimePdfExtractor(): PdfExtractFn {
+  return async (bytes) => {
+    const request: ExtractPdfTextRequest = {
+      type: 'EXTRACT_PDF_TEXT',
+      payload: { bytesBase64: encodeBase64Bytes(bytes) },
+    };
+    const response = (await chrome.runtime.sendMessage(request)) as PdfTextResultResponse | undefined;
+    if (!response || response.type !== 'PDF_TEXT_RESULT' || !response.payload) {
+      return { ok: false, reason: 'invalid-pdf' };
+    }
+    return response.payload;
+  };
+}
+
+/**
+ * Convert a PDF to Markdown text and prepare that text for review. Nothing
+ * of the original PDF is kept.
+ */
+export async function preparePdfFromBytes(
+  file: FileLike,
+  bytes: Uint8Array,
+  extractPdf: PdfExtractFn = createRuntimePdfExtractor(),
+): Promise<PrepareResult> {
+  const extracted = await extractPdf(bytes);
+  if (!extracted.ok) return { kind: 'unsupported', reason: extracted.reason };
+
+  const name = `${splitFilename(file.name).stem}${extracted.extension}`;
+  const doc = parseDocument(extracted.format, extracted.text);
+  const { segments, filenameSegmentIndex } = scanSegmentsFor(doc, name);
+  return {
+    kind: 'ready',
+    file: {
+      name,
+      mimeType: extracted.mimeType,
+      lastModified: file.lastModified,
+      format: extracted.format,
+      decoded: { kind: 'text', text: extracted.text, encoding: 'utf-8', bom: new Uint8Array(0) },
+      doc,
+      segments,
+      filenameSegmentIndex,
+      convertedFrom: { sourceFormat: 'pdf', sourceName: file.name },
+    },
+  };
+}
+
+export async function prepareFile(
+  file: File,
+  options: { extractPdf?: PdfExtractFn } = {},
+): Promise<PrepareResult> {
   // Decide by name and size before reading: an image or an oversized file is
   // never loaded into memory here.
   const early = classifyUploadFile(file);
   if (early.kind === 'image') return { kind: 'image' };
   if (early.kind === 'unsupported') return early;
   const bytes = await readFileBytes(file);
-  return early.kind === 'office' ? prepareOfficeFromBytes(file, early.officeFormat, bytes) : prepareFileFromBytes(file, bytes);
+  if (early.kind === 'office') return prepareOfficeFromBytes(file, early.officeFormat, bytes);
+  if (early.kind === 'pdf') return preparePdfFromBytes(file, bytes, options.extractPdf);
+  return prepareFileFromBytes(file, bytes);
 }
 
 let requestCounter = 0;
@@ -399,6 +467,10 @@ export function unsupportedReasonText(reason: UnsupportedFileReason | 'directory
       return 'it contains macros, signatures, or could not be read as an Office document';
     case 'empty-office':
       return 'it contains no readable text';
+    case 'invalid-pdf':
+      return 'it could not be read as a PDF';
+    case 'empty-pdf':
+      return 'it contains no readable text layer (scanned PDFs are not reviewed yet)';
     case 'directory':
       return 'folders are not reviewed';
     case 'too-many':

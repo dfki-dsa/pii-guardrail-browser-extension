@@ -12,7 +12,7 @@
  * `textContent`.
  */
 
-import type { OfficeFormat } from '../../shared/file-formats/encoding';
+import type { ConvertedSourceFormat } from '../../shared/file-formats/encoding';
 import type { FileFormat, Segment, SegmentSpan } from '../../shared/file-formats/types';
 import {
   buildReviewGroups,
@@ -34,8 +34,8 @@ export interface FileReviewModel {
   /** The file could not be parsed as its format and was scanned as plain text. */
   fallbackPlainText: boolean;
   fallbackReason?: string;
-  /** The file is the text an Office document was converted to; `fileName` is the output name. */
-  convertedFrom?: { sourceFormat: OfficeFormat; sourceName: string };
+  /** The file is the text an Office or PDF document was converted to; `fileName` is the output name. */
+  convertedFrom?: { sourceFormat: ConvertedSourceFormat; sourceName: string };
   /** Local AI took part in every window of the scan. */
   nerParticipated: boolean;
   segments: readonly Segment[];
@@ -142,9 +142,10 @@ const FORMAT_LABEL: Record<FileFormat, string> = {
   json: 'JSON (.json)',
 };
 
-const OFFICE_LABEL: Record<OfficeFormat, string> = {
+const SOURCE_LABEL: Record<ConvertedSourceFormat, string> = {
   docx: 'Word document (.docx)',
   xlsx: 'Excel workbook (.xlsx)',
+  pdf: 'PDF document (.pdf)',
 };
 
 type Child = Node | string | null | undefined | false;
@@ -241,7 +242,7 @@ export function mountFileReview(
     fact(
       'Read as',
       model.convertedFrom
-        ? `${OFFICE_LABEL[model.convertedFrom.sourceFormat]} — converted to ${FORMAT_LABEL[model.format]}; formatting not kept`
+        ? `${SOURCE_LABEL[model.convertedFrom.sourceFormat]} — converted to ${FORMAT_LABEL[model.format]}; formatting not kept`
         : model.fallbackPlainText
           ? `${FORMAT_LABEL[model.format]} — as plain text; structure not guaranteed`
           : model.format === 'csv' || model.format === 'json'
@@ -272,7 +273,11 @@ export function mountFileReview(
     }
 
     if (model.convertedFrom) {
-      note('Converted to text — formatting, images, metadata, and hidden content are not kept. This is not an in-place redaction.');
+      note(
+        model.convertedFrom.sourceFormat === 'pdf'
+          ? 'Converted from PDF to text — formatting, layout, and images are not kept. This is not a redacted PDF.'
+          : 'Converted to text — formatting, images, metadata, and hidden content are not kept. This is not an in-place redaction.',
+      );
     }
     if (model.fallbackPlainText) {
       note(
