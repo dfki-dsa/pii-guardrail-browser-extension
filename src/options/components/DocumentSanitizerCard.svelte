@@ -125,6 +125,10 @@
 			say('Restoring needs the identity vault, and cross-session memory is off.', 'error');
 			return;
 		}
+		if (prepared.convertedFrom) {
+			say('Restore works on sanitized text files (.txt, .md, .csv, .json), not Office or PDF documents.', 'error');
+			return;
+		}
 		const restored = restorePreparedFile(prepared, get(vaultData));
 		if (!restored.ok) {
 			say(`${prepared.name} could not be restored: ${restored.reason}`, 'error');
@@ -189,6 +193,7 @@
 				format: prepared.format,
 				fallbackPlainText: prepared.doc.fallbackPlainText,
 				...(prepared.doc.fallbackReason ? { fallbackReason: prepared.doc.fallbackReason } : {}),
+				...(prepared.convertedFrom ? { convertedFrom: prepared.convertedFrom } : {}),
 				nerParticipated: scanned.nerParticipated,
 				segments: prepared.segments,
 				spans: scanned.spans,
@@ -245,8 +250,10 @@
 	<div class="body">
 		<p class="hint">
 			Sanitize a <code>.txt</code>, <code>.md</code>, <code>.csv</code> or <code>.json</code> file here and save the
-			result to disk, then attach it wherever you like. The file is read and scanned on this device and is not
-			uploaded anywhere. Works for any site, including pages where in-page upload review cannot see the file picker.
+			result to disk, then attach it wherever you like. A <code>.docx</code>, <code>.xlsx</code> or text-layer
+			<code>.pdf</code> is converted to text first (<code>.md</code> or <code>.csv</code>); formatting, images and
+			metadata are not kept. The file is read and scanned on this device and is not uploaded anywhere. Works for any
+			site, including pages where in-page upload review cannot see the file picker.
 		</p>
 
 		<div class="modes" role="radiogroup" aria-label="What to do with the file">
@@ -277,7 +284,7 @@
 				bind:this={fileInput}
 				id="pg-sanitizer-file"
 				type="file"
-				accept=".txt,.md,.csv,.json"
+				accept={mode === 'restore' ? '.txt,.md,.csv,.json' : '.txt,.md,.csv,.json,.docx,.xlsx,.pdf'}
 				hidden
 				onchange={onPicked}
 			/>

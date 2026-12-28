@@ -75,6 +75,7 @@ module.exports = (_env = {}) => {
           include: [
             path.resolve(__dirname, 'node_modules/@huggingface/transformers'),
             path.resolve(__dirname, 'node_modules/onnxruntime-web'),
+            path.resolve(__dirname, 'node_modules/pdfjs-dist'),
             path.resolve(__dirname, 'crate/pkg'),
           ],
           parser: { url: false },
@@ -154,6 +155,14 @@ module.exports = (_env = {}) => {
             from: 'crate/pkg/privacy_guardrail_wasm_bg.wasm',
             to: 'wasm/[name][ext]',
             noErrorOnMissing: true,
+          },
+          {
+            from: 'node_modules/pdfjs-dist/build/pdf.worker.min.mjs',
+            to: 'vendor/pdfjs/pdf.worker.min.mjs',
+          },
+          {
+            from: 'node_modules/pdfjs-dist/cmaps',
+            to: 'vendor/pdfjs/cmaps',
           },
           ...getNerAssetCopyPatterns(__dirname),
         ],

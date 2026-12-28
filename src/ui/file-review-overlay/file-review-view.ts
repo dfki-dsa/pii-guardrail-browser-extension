@@ -12,6 +12,7 @@
  * `textContent`.
  */
 
+import type { ConvertedSourceFormat } from '../../shared/file-formats/encoding';
 import type { FileFormat, Segment, SegmentSpan } from '../../shared/file-formats/types';
 import {
   buildReviewGroups,
@@ -33,6 +34,8 @@ export interface FileReviewModel {
   /** The file could not be parsed as its format and was scanned as plain text. */
   fallbackPlainText: boolean;
   fallbackReason?: string;
+  /** The file is the text an Office or PDF document was converted to; `fileName` is the output name. */
+  convertedFrom?: { sourceFormat: ConvertedSourceFormat; sourceName: string };
   /** Local AI took part in every window of the scan. */
   nerParticipated: boolean;
   segments: readonly Segment[];
@@ -139,6 +142,12 @@ const FORMAT_LABEL: Record<FileFormat, string> = {
   json: 'JSON (.json)',
 };
 
+const SOURCE_LABEL: Record<ConvertedSourceFormat, string> = {
+  docx: 'Word document (.docx)',
+  xlsx: 'Excel workbook (.xlsx)',
+  pdf: 'PDF document (.pdf)',
+};
+
 type Child = Node | string | null | undefined | false;
 
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -224,18 +233,21 @@ export function mountFileReview(
     facts.replaceChildren();
     notes.replaceChildren();
 
-    if (preview.filename !== model.fileName) {
-      fact('File', model.fileName, el('span', { class: 'pgfr-arrow' }, '→'), el('strong', {}, preview.filename));
+    const sourceName = model.convertedFrom?.sourceName ?? model.fileName;
+    if (preview.filename !== sourceName) {
+      fact('File', sourceName, el('span', { class: 'pgfr-arrow' }, '→'), el('strong', {}, preview.filename));
     } else {
-      fact('File', model.fileName);
+      fact('File', sourceName);
     }
     fact(
       'Read as',
-      model.fallbackPlainText
-        ? `${FORMAT_LABEL[model.format]} — as plain text; structure not guaranteed`
-        : model.format === 'csv' || model.format === 'json'
-          ? `${FORMAT_LABEL[model.format]} — structured`
-          : FORMAT_LABEL[model.format],
+      model.convertedFrom
+        ? `${SOURCE_LABEL[model.convertedFrom.sourceFormat]} — converted to ${FORMAT_LABEL[model.format]}; formatting not kept`
+        : model.fallbackPlainText
+          ? `${FORMAT_LABEL[model.format]} — as plain text; structure not guaranteed`
+          : model.format === 'csv' || model.format === 'json'
+            ? `${FORMAT_LABEL[model.format]} — structured`
+            : FORMAT_LABEL[model.format],
     );
     fact(
       'Checked by',
@@ -260,6 +272,13 @@ export function mountFileReview(
       );
     }
 
+    if (model.convertedFrom) {
+      note(
+        model.convertedFrom.sourceFormat === 'pdf'
+          ? 'Converted from PDF to text — formatting, layout, and images are not kept. This is not a redacted PDF.'
+          : 'Converted to text — formatting, images, metadata, and hidden content are not kept. This is not an in-place redaction.',
+      );
+    }
     if (model.fallbackPlainText) {
       note(
         model.fallbackReason

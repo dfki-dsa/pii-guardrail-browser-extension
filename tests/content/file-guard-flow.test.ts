@@ -6,17 +6,19 @@ import { FileUploadInterceptor, type HeldUpload, type ReinjectOutcome } from '..
 import { createModalTurnQueue } from '../../src/content/modal-turn';
 import { DEFAULT_SETTINGS } from '../../src/shared/constants';
 import { EntityMap } from '../../src/shared/entity-map';
-import type { DetectPiiFn, WindowDetection } from '../../src/shared/file-formats';
-import { prepareFileFromBytes } from '../../src/shared/file-review/file-pipeline';
+import { classifyUploadFile, type DetectPiiFn, type WindowDetection } from '../../src/shared/file-formats';
+import { prepareFileFromBytes, prepareOfficeFromBytes } from '../../src/shared/file-review/file-pipeline';
 import { emptyVaultData, upsertEntity, type IdentityVaultData } from '../../src/shared/identity-vault';
 import type { PiiSpan, Settings } from '../../src/shared/message-types';
+import { packageBytes, wordDocument } from '../shared/file-formats/office-fixtures';
 
 const SENTINEL = 'Jane Doe';
-const contents = new WeakMap<File, string>();
+const contents = new WeakMap<File, Uint8Array>();
 
-function makeFile(name: string, text: string, type = 'text/plain'): File {
-  const file = new File([text], name, { type });
-  contents.set(file, text);
+function makeFile(name: string, data: string | Uint8Array, type = 'text/plain'): File {
+  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+  const file = new File([bytes as BlobPart], name, { type });
+  contents.set(file, bytes);
   return file;
 }
 
@@ -124,8 +126,13 @@ function harness(settingsPatch: Partial<Settings> = {}, depsPatch: Partial<FileG
     getAdaptiveThresholds: () => ({}),
     addToAllowlist: jest.fn(),
     addToBlocklist: jest.fn(),
-    prepare: async (file) =>
-      prepareFileFromBytes(file, new TextEncoder().encode(contents.get(file) ?? '')),
+    prepare: async (file) => {
+      const bytes = contents.get(file) ?? new Uint8Array(0);
+      const classified = classifyUploadFile(file);
+      return classified.kind === 'office'
+        ? prepareOfficeFromBytes(file, classified.officeFormat, bytes)
+        : prepareFileFromBytes(file, bytes);
+    },
     detect: h.detect as unknown as DetectPiiFn,
     ...depsPatch,
   };
@@ -360,12 +367,12 @@ describe('FileGuardFlow', () => {
   });
 
   describe('files that cannot be reviewed', () => {
-    const pdf = (): File => makeFile('report.pdf', '%PDF-1.7', 'application/pdf');
+    const legacyDoc = (): File => makeFile('report.doc', 'legacy-doc', 'application/msword');
     const png = (): File => makeFile('shot.png', 'x', 'image/png');
 
     test('"ask" holds the file until the user chooses, and can remember the choice for documents', async () => {
       const h = harness();
-      const file = pdf();
+      const file = legacyDoc();
 
       const done = h.hold([file]);
       await until(() => shadowOf(DIALOG) !== null, 'the unsupported-file dialog');
@@ -378,14 +385,14 @@ describe('FileGuardFlow', () => {
       expect(h.updateSettings).toHaveBeenCalledWith({ unsupportedFileBehavior: 'upload-unreviewed' });
       expect(h.detect).not.toHaveBeenCalled();
       // The notice says it was not sanitized; it never says it is clean.
-      expect(noticeText()).toContain('report.pdf uploaded as it is, not sanitized');
+      expect(noticeText()).toContain('report.doc uploaded as it is, not sanitized');
       expect(noticeText()).not.toContain('No personal data');
     });
 
     test('cancelling uploads nothing; remembering that blocks the next one without asking', async () => {
       const h = harness();
 
-      const first = h.hold([pdf()]);
+      const first = h.hold([legacyDoc()]);
       await until(() => shadowOf(DIALOG) !== null, 'the unsupported-file dialog');
       (shadowOf(DIALOG)!.querySelector('.remember') as HTMLInputElement).checked = true;
       await click(DIALOG, 'pg-file-dialog-cancel');
@@ -394,7 +401,7 @@ describe('FileGuardFlow', () => {
       expect(h.reinject).not.toHaveBeenCalled();
       expect(h.settings.unsupportedFileBehavior).toBe('block');
 
-      await h.hold([pdf()]);
+      await h.hold([legacyDoc()]);
       expect(document.getElementById(DIALOG)).toBeNull();
       expect(h.reinject).not.toHaveBeenCalled();
     });
@@ -403,11 +410,11 @@ describe('FileGuardFlow', () => {
       const h = harness({ unsupportedFileBehavior: 'block', unsupportedImageBehavior: 'upload-unreviewed' });
       const image = png();
 
-      await h.hold([image, pdf()]);
+      await h.hold([image, legacyDoc()]);
 
       expect(document.getElementById(DIALOG)).toBeNull();
       expect(h.reinject.mock.calls[0][1]).toEqual([image]);
-      expect(noticeText()).toContain('report.pdf not uploaded');
+      expect(noticeText()).toContain('report.doc not uploaded');
     });
 
     test('remembering a choice for images does not touch the choice for documents', async () => {
@@ -1199,7 +1206,7 @@ describe('FileGuardFlow', () => {
       const h = harness({}, { withModalTurn: turns.run });
       const release = turns.hold();
 
-      const done = h.hold([makeFile('report.pdf', '%PDF-1.7', 'application/pdf')]);
+      const done = h.hold([makeFile('report.doc', 'legacy-doc', 'application/msword')]);
       await pause();
       expect(document.getElementById(DIALOG)).toBeNull();
 
@@ -1286,6 +1293,89 @@ describe('FileGuardFlow', () => {
 
       expect(noticeText()).toContain('✓ No personal data found in full.txt');
       expect(noticeText()).toContain('Pattern detection found nothing in partial.txt. Local AI did not run');
+    });
+  });
+
+  describe('a Word document is converted to text', () => {
+    const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    const docx = (name: string, body: string, extra: Record<string, string> = {}): File =>
+      makeFile(name, packageBytes({ 'word/document.xml': wordDocument(body), ...extra }), DOCX);
+    const paragraph = (text: string): string => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
+
+    test('with personal data: the page receives the sanitized .md, never the .docx', async () => {
+      const h = harness();
+      const original = docx('report.docx', `<w:p><w:r><w:t>Call </w:t></w:r><w:r><w:t>${SENTINEL}</w:t></w:r></w:p>`);
+
+      const done = h.hold([original]);
+      await until(() => shadowOf(REVIEW) !== null, 'the review');
+      const facts = shadowOf(REVIEW)!.querySelector('.pgfr-facts')!.textContent ?? '';
+      expect(facts).toContain('report.docx');
+      expect(facts).toContain('report.md');
+      expect(facts).toContain('Word document (.docx) — converted to Markdown (.md); formatting not kept');
+      await click(REVIEW, 'pg-file-confirm-btn');
+      await done;
+
+      expect(h.reinject).toHaveBeenCalledTimes(1);
+      const [, files] = h.reinject.mock.calls[0];
+      expect(files).toHaveLength(1);
+      expect(files[0].name).toBe('report.md');
+      expect(files[0].type).toBe('text/markdown');
+      const text = await readText(files[0]);
+      expect(text).toBe('Call [PERSON_1]\n');
+      expect(text).not.toContain(SENTINEL);
+      expect(h.commitVault).toHaveBeenCalledTimes(1);
+      expect(h.recordTokens).toHaveBeenCalledWith(['[PERSON_1]']);
+      expect(h.confirmAttached).toHaveBeenCalledWith(['report.md']);
+      expect(noticeText()).toContain('1 item(s) replaced in report.md');
+      expect(noticeText()).toContain('report.docx as report.md converted to text');
+    });
+
+    test('with nothing found: still reviewed, and the converted text goes up with nothing written to the vault', async () => {
+      const h = harness();
+      const original = docx('minutes.docx', paragraph('Nothing personal in here.'));
+
+      const done = h.hold([original]);
+      await until(() => shadowOf(REVIEW) !== null, 'the review');
+      const review = shadowOf(REVIEW)!.textContent ?? '';
+      expect(review).toContain('Converted to text — formatting, images, metadata, and hidden content are not kept.');
+      expect(review).toContain('No personal data was found in this file.');
+      await click(REVIEW, 'pg-file-confirm-btn');
+      await done;
+
+      const [, files] = h.reinject.mock.calls[0];
+      expect(files[0]).not.toBe(original);
+      expect(files[0].name).toBe('minutes.md');
+      expect(await readText(files[0])).toBe('Nothing personal in here.\n');
+      expect(h.commitVault).not.toHaveBeenCalled();
+      expect(h.commitEntityMap).not.toHaveBeenCalled();
+      expect(h.recordTokens).not.toHaveBeenCalled();
+      expect(noticeText()).toContain('minutes.docx as minutes.md converted to text; formatting not kept');
+      expect(noticeText()).not.toContain('No personal data found');
+    });
+
+    test('"Upload original" hands back the .docx itself, by the user’s choice', async () => {
+      const h = harness();
+      const original = docx('minutes.docx', paragraph('Nothing personal in here.'));
+
+      const done = h.hold([original]);
+      await click(REVIEW, 'pg-file-original-btn');
+      await done;
+
+      expect(h.reinject.mock.calls[0][1][0]).toBe(original);
+      expect(noticeText()).toContain('minutes.docx uploaded as it is, not sanitized');
+    });
+
+    test('a package with macros is not converted and follows the unsupported-file flow', async () => {
+      const h = harness();
+
+      const done = h.hold([docx('macro.docx', paragraph('x'), { 'word/vbaProject.bin': 'macro' })]);
+      await until(() => shadowOf(DIALOG) !== null, 'the unsupported-file dialog');
+      expect(shadowOf(DIALOG)!.textContent).toContain('macros');
+      await click(DIALOG, 'pg-file-dialog-cancel');
+      await done;
+
+      expect(h.reinject).not.toHaveBeenCalled();
+      expect(document.getElementById(REVIEW)).toBeNull();
     });
   });
 

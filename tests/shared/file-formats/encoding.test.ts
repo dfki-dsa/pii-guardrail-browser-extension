@@ -1,6 +1,8 @@
 import {
   MAX_FILE_GUARD_BYTES,
   MAX_FILE_GUARD_FILES,
+  MAX_OFFICE_GUARD_BYTES,
+  MAX_PDF_GUARD_BYTES,
   classifyUploadFile,
   decodeTextBytes,
   encodeText,
@@ -178,7 +180,7 @@ describe('classifyUploadFile', () => {
     });
   });
 
-  test.each(['report.pdf', 'letter.docx', 'sheet.xlsx', 'archive.zip', 'page.html', 'data.xml'])(
+  test.each(['letter.doc', 'sheet.xls', 'macro.docm', 'macro.xlsm', 'archive.zip', 'page.html', 'data.xml'])(
     '%s is an unsupported document',
     (name) => {
       expect(classifyUploadFile({ name, size: 10 })).toEqual({
@@ -187,6 +189,27 @@ describe('classifyUploadFile', () => {
       });
     },
   );
+
+  test('a .pdf is classified as a PDF document, up to its own size cap', () => {
+    expect(classifyUploadFile({ name: 'report.PDF', size: 10 })).toEqual({ kind: 'pdf' });
+    expect(classifyUploadFile({ name: 'report.pdf', size: MAX_PDF_GUARD_BYTES })).toEqual({ kind: 'pdf' });
+    expect(classifyUploadFile({ name: 'big.pdf', size: MAX_PDF_GUARD_BYTES + 1 })).toEqual({
+      kind: 'unsupported',
+      reason: 'oversized',
+    });
+  });
+
+  test('a .docx or .xlsx is an Office document, up to its own size cap', () => {
+    expect(classifyUploadFile({ name: 'letter.DOCX', size: 10 })).toEqual({ kind: 'office', officeFormat: 'docx' });
+    expect(classifyUploadFile({ name: 'sheet.xlsx', size: MAX_OFFICE_GUARD_BYTES })).toEqual({
+      kind: 'office',
+      officeFormat: 'xlsx',
+    });
+    expect(classifyUploadFile({ name: 'big.docx', size: MAX_OFFICE_GUARD_BYTES + 1 })).toEqual({
+      kind: 'unsupported',
+      reason: 'oversized',
+    });
+  });
 
   test('a supported type over the cap is oversized', () => {
     expect(classifyUploadFile({ name: 'big.txt', size: MAX_FILE_GUARD_BYTES + 1 })).toEqual({

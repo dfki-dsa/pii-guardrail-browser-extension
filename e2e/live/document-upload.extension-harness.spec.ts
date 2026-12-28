@@ -3,6 +3,7 @@ import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { clickExtensionShadowControl } from './closed-shadow-control';
 import { ExtensionHarness } from './harness';
+import { buildZip, wordDocument } from '../../tests/shared/file-formats/office-fixtures';
 
 /**
  * Document upload guard against the built extension in real Chromium.
@@ -183,6 +184,93 @@ test('attached file input: the page receives the sanitized file exactly once and
     // Not once, by any route the page listens on.
     expect(JSON.stringify(everything)).not.toContain(SENTINEL);
     expect(await page.locator('.chip').allTextContents()).toEqual(['contacts.csv', 'export.json']);
+  });
+});
+
+test('a Word document: the page receives the converted Markdown with the sentinel replaced, and never the .docx', async () => {
+  const html = fixture('<input id="upload" type="file" multiple>', 'window.__showNames = true;');
+  // A real, deflated package, so the extension's own DecompressionStream path runs in Chromium.
+  const docx = buildZip([
+    { name: '[Content_Types].xml', data: '<Types/>', method: 8 },
+    {
+      name: 'word/document.xml',
+      data: wordDocument(`<w:p><w:r><w:t>Contact: </w:t></w:r><w:r><w:t>${SENTINEL}</w:t></w:r></w:p>`),
+      method: 8,
+    },
+  ]);
+
+  await withFixture(html, async (page) => {
+    await page.setInputFiles('#upload', {
+      name: 'report.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      buffer: Buffer.from(docx),
+    });
+    await approveReview(page);
+    await expect.poll(async () => (await seen(page)).filter((file) => file.via === 'change').length).toBe(1);
+
+    // Give a double attach time to show itself before counting.
+    await page.waitForTimeout(3500);
+    const everything = await seen(page);
+    const changes = everything.filter((file) => file.via === 'change');
+
+    expect(changes.map((file) => file.name)).toEqual(['report.md']);
+    expect(changes[0].text).toBe('Contact: [EMAIL_1]\n');
+    // Neither the sentinel nor the package itself reached the page by any route.
+    expect(JSON.stringify(everything)).not.toContain(SENTINEL);
+    expect(everything.some((file) => file.name.endsWith('.docx') || file.text.startsWith('PK'))).toBe(false);
+    expect(await page.locator('.chip').allTextContents()).toEqual(['report.md']);
+  });
+});
+
+/** Build a minimal, valid single-page PDF 1.4 containing one line of Helvetica text. */
+function buildSimplePdf(text: string): Uint8Array {
+  const escaped = text.replace(/\\/g, '\\\\').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
+  const stream = `BT /F1 12 Tf 72 720 Td (${escaped}) Tj ET`;
+  const objects = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+    '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n',
+    '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+    `5 0 obj\n<< /Length ${stream.length} >>\nstream\n${stream}\nendstream\nendobj\n`,
+  ];
+  let pdf = '%PDF-1.4\n';
+  const offsets: number[] = [0];
+  for (const obj of objects) {
+    offsets.push(pdf.length);
+    pdf += obj;
+  }
+  const xrefStart = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i <= objects.length; i++) {
+    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`;
+  return new TextEncoder().encode(pdf);
+}
+
+test('a PDF document: the page receives the converted Markdown with the sentinel replaced, and never the .pdf', async () => {
+  const html = fixture('<input id="upload" type="file" multiple>', 'window.__showNames = true;');
+  // A real PDF, so the extension's offscreen PDF.js worker path runs end-to-end in Chromium.
+  const pdf = buildSimplePdf(`Contact: ${SENTINEL}`);
+
+  await withFixture(html, async (page) => {
+    await page.setInputFiles('#upload', {
+      name: 'invoice.pdf',
+      mimeType: 'application/pdf',
+      buffer: Buffer.from(pdf),
+    });
+    await approveReview(page);
+    await expect.poll(async () => (await seen(page)).filter((file) => file.via === 'change').length).toBe(1);
+
+    await page.waitForTimeout(3500);
+    const everything = await seen(page);
+    const changes = everything.filter((file) => file.via === 'change');
+
+    expect(changes.map((file) => file.name)).toEqual(['invoice.md']);
+    expect(changes[0].text).toBe('Contact: [EMAIL_1]\n');
+    expect(JSON.stringify(everything)).not.toContain(SENTINEL);
+    expect(everything.some((file) => file.name.endsWith('.pdf') || file.text.startsWith('%PDF'))).toBe(false);
+    expect(await page.locator('.chip').allTextContents()).toEqual(['invoice.md']);
   });
 });
 
