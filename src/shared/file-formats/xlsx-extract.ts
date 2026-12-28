@@ -130,13 +130,18 @@ function rowIndexFromAttr(attr: string | undefined): number | null {
 /** The visible cell values of one worksheet, preserving omitted blank rows; `'oversized'` past the caps. */
 function parseSheet(xml: string, shared: readonly string[], charBudget: number): string[][] | 'oversized' {
   const rows: string[][] = [];
-  const hiddenCols: Array<{ min: number; max: number }> = [];
-  const isHiddenCol = (col: number): boolean => hiddenCols.some((range) => col >= range.min && col <= range.max);
+  const hiddenCols = new Uint8Array(MAX_XLSX_COLS);
+  const visibleColumn = (col: number): number => {
+    let vis = 0;
+    for (let i = 0; i < col; i++) if (hiddenCols[i] === 0) vis++;
+    return vis;
+  };
 
   let nextRow = 0;
   let row: string[] | null = null;
   let skipRow = false;
   let nextColumn = 0;
+  let maxWidth = 0;
   let cell: { column: number; type: string } | null = null;
   let value = '';
   let inValue = false;
@@ -159,7 +164,8 @@ function parseSheet(xml: string, shared: readonly string[], charBudget: number):
         const min = Number(token.attrs.min);
         const max = Number(token.attrs.max ?? token.attrs.min);
         if (Number.isInteger(min) && Number.isInteger(max) && min >= 1 && max >= min) {
-          hiddenCols.push({ min: min - 1, max: Math.min(max - 1, MAX_XLSX_COLS - 1) });
+          const end = Math.min(max - 1, MAX_XLSX_COLS - 1);
+          for (let c = min - 1; c <= end; c++) hiddenCols[c] = 1;
         }
         return;
       }
@@ -169,7 +175,9 @@ function parseSheet(xml: string, shared: readonly string[], charBudget: number):
             while (row.length > 0 && row[row.length - 1] === '') row.pop();
             rows.push(row);
             estChars += 1;
-            if (rows.length > MAX_XLSX_ROWS || estChars > charBudget) oversized = true;
+            if (rows.length > MAX_XLSX_ROWS || estChars > charBudget || rows.length * Math.max(1, maxWidth) > charBudget) {
+              oversized = true;
+            }
           }
           row = null;
           skipRow = false;
@@ -182,7 +190,11 @@ function parseSheet(xml: string, shared: readonly string[], charBudget: number):
         }
         // Preserve blank rows SpreadsheetML omitted between written `<row>` elements.
         const omitted = Math.max(0, index - nextRow);
-        if (rows.length + omitted + 1 > MAX_XLSX_ROWS || estChars + omitted > charBudget) {
+        if (
+          rows.length + omitted + 1 > MAX_XLSX_ROWS ||
+          estChars + omitted > charBudget ||
+          (rows.length + omitted + 1) * Math.max(1, maxWidth) > charBudget
+        ) {
           oversized = true;
           return;
         }
@@ -203,7 +215,9 @@ function parseSheet(xml: string, shared: readonly string[], charBudget: number):
           // A self-closing visible row has formatting and no cells; it still takes its place.
           rows.push([]);
           estChars += 1;
-          if (rows.length > MAX_XLSX_ROWS || estChars > charBudget) oversized = true;
+          if (rows.length > MAX_XLSX_ROWS || estChars > charBudget || rows.length * Math.max(1, maxWidth) > charBudget) {
+            oversized = true;
+          }
         }
         return;
       }
@@ -213,11 +227,13 @@ function parseSheet(xml: string, shared: readonly string[], charBudget: number):
           if (row && cell) {
             const text = cellText(cell.type, value, shared);
             if (text !== '') {
+              const width = Math.max(maxWidth, cell.column + 1);
               estChars += text.length + 1;
-              if (estChars > charBudget) {
+              if (estChars > charBudget || (rows.length + 1) * width > charBudget) {
                 oversized = true;
                 return;
               }
+              maxWidth = width;
               while (row.length < cell.column) row.push('');
               row[cell.column] = text;
             }
@@ -231,8 +247,8 @@ function parseSheet(xml: string, shared: readonly string[], charBudget: number):
           return;
         }
         nextColumn = column + 1;
-        if (opening && !isHiddenCol(column)) {
-          cell = { column, type: token.attrs.t ?? '' };
+        if (opening && hiddenCols[column] === 0) {
+          cell = { column: visibleColumn(column), type: token.attrs.t ?? '' };
           value = '';
         }
         return;
@@ -252,13 +268,6 @@ function parseSheet(xml: string, shared: readonly string[], charBudget: number):
   });
 
   if (oversized) return 'oversized';
-  if (hiddenCols.length > 0) {
-    for (let i = 0; i < rows.length; i++) {
-      const visible = rows[i].filter((_, col) => !isHiddenCol(col));
-      while (visible.length > 0 && visible[visible.length - 1] === '') visible.pop();
-      rows[i] = visible;
-    }
-  }
   while (rows.length > 0 && rows[rows.length - 1].length === 0) rows.pop();
   return rows;
 }
@@ -302,7 +311,10 @@ export async function extractXlsx(bytes: Uint8Array): Promise<OfficeExtractResul
     const rows = parseSheet(part(path), shared, remaining);
     if (rows === 'oversized') return { ok: false, reason: 'oversized' };
     if (rows.length > 0) {
-      for (const r of rows) for (const c of r) remaining -= c.length;
+      const width = Math.max(1, ...rows.map((r) => r.length));
+      let cells = 0;
+      for (const r of rows) for (const c of r) cells += c.length;
+      remaining -= Math.max(cells, rows.length * width);
       if (remaining < 0) return { ok: false, reason: 'oversized' };
       sheets.push({ name, rows });
     }

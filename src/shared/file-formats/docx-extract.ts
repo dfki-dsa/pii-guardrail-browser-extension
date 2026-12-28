@@ -159,7 +159,7 @@ function wordBlocks(xml: string, limit: number): string[] | 'oversized' {
       case 'w:specVanish':
         if (inRun && token.kind !== 'close') {
           const val = token.attrs['w:val']?.toLowerCase();
-          runHidden = val !== '0' && val !== 'false';
+          if (val !== '0' && val !== 'false' && val !== 'off') runHidden = true;
         }
         return;
       case 'w:pStyle': {

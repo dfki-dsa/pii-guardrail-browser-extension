@@ -103,7 +103,7 @@ describe('extractDocx', () => {
     expect(text).toBe('Kept end.\n\nText box once\n');
   });
 
-  test('hidden runs (<w:vanish/> and <w:specVanish/>) are left out, while w:val="0" stays visible', async () => {
+  test('hidden runs (<w:vanish/> and <w:specVanish/>) are left out, while 0/false/off stay visible', async () => {
     const text = await md({
       'word/document.xml': wordDocument(
         p(
@@ -111,12 +111,14 @@ describe('extractDocx', () => {
             `<w:r><w:rPr><w:vanish/></w:rPr><w:t>secret1</w:t></w:r>` +
             `<w:r><w:rPr><w:vanish w:val="true"/></w:rPr><w:t>secret2</w:t></w:r>` +
             `<w:r><w:rPr><w:specVanish/></w:rPr><w:t>secret3</w:t></w:r>` +
-            `<w:r><w:rPr><w:vanish w:val="0"/></w:rPr><w:t>kept</w:t></w:r>`,
+            `<w:r><w:rPr><w:vanish w:val="0"/></w:rPr><w:t>kept1 </w:t></w:r>` +
+            `<w:r><w:rPr><w:vanish w:val="off"/></w:rPr><w:t>kept2 </w:t></w:r>` +
+            `<w:r><w:rPr><w:specVanish w:val="OFF"/></w:rPr><w:t>kept3</w:t></w:r>`,
         ),
       ),
     });
 
-    expect(text).toBe('Visible kept\n');
+    expect(text).toBe('Visible kept1 kept2 kept3\n');
   });
 
   test('refuses macros, signatures, a package without a document, and one with nothing in it', async () => {
