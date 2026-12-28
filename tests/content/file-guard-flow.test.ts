@@ -367,12 +367,12 @@ describe('FileGuardFlow', () => {
   });
 
   describe('files that cannot be reviewed', () => {
-    const pdf = (): File => makeFile('report.pdf', '%PDF-1.7', 'application/pdf');
+    const legacyDoc = (): File => makeFile('report.doc', 'legacy-doc', 'application/msword');
     const png = (): File => makeFile('shot.png', 'x', 'image/png');
 
     test('"ask" holds the file until the user chooses, and can remember the choice for documents', async () => {
       const h = harness();
-      const file = pdf();
+      const file = legacyDoc();
 
       const done = h.hold([file]);
       await until(() => shadowOf(DIALOG) !== null, 'the unsupported-file dialog');
@@ -385,14 +385,14 @@ describe('FileGuardFlow', () => {
       expect(h.updateSettings).toHaveBeenCalledWith({ unsupportedFileBehavior: 'upload-unreviewed' });
       expect(h.detect).not.toHaveBeenCalled();
       // The notice says it was not sanitized; it never says it is clean.
-      expect(noticeText()).toContain('report.pdf uploaded as it is, not sanitized');
+      expect(noticeText()).toContain('report.doc uploaded as it is, not sanitized');
       expect(noticeText()).not.toContain('No personal data');
     });
 
     test('cancelling uploads nothing; remembering that blocks the next one without asking', async () => {
       const h = harness();
 
-      const first = h.hold([pdf()]);
+      const first = h.hold([legacyDoc()]);
       await until(() => shadowOf(DIALOG) !== null, 'the unsupported-file dialog');
       (shadowOf(DIALOG)!.querySelector('.remember') as HTMLInputElement).checked = true;
       await click(DIALOG, 'pg-file-dialog-cancel');
@@ -401,7 +401,7 @@ describe('FileGuardFlow', () => {
       expect(h.reinject).not.toHaveBeenCalled();
       expect(h.settings.unsupportedFileBehavior).toBe('block');
 
-      await h.hold([pdf()]);
+      await h.hold([legacyDoc()]);
       expect(document.getElementById(DIALOG)).toBeNull();
       expect(h.reinject).not.toHaveBeenCalled();
     });
@@ -410,11 +410,11 @@ describe('FileGuardFlow', () => {
       const h = harness({ unsupportedFileBehavior: 'block', unsupportedImageBehavior: 'upload-unreviewed' });
       const image = png();
 
-      await h.hold([image, pdf()]);
+      await h.hold([image, legacyDoc()]);
 
       expect(document.getElementById(DIALOG)).toBeNull();
       expect(h.reinject.mock.calls[0][1]).toEqual([image]);
-      expect(noticeText()).toContain('report.pdf not uploaded');
+      expect(noticeText()).toContain('report.doc not uploaded');
     });
 
     test('remembering a choice for images does not touch the choice for documents', async () => {
@@ -1206,7 +1206,7 @@ describe('FileGuardFlow', () => {
       const h = harness({}, { withModalTurn: turns.run });
       const release = turns.hold();
 
-      const done = h.hold([makeFile('report.pdf', '%PDF-1.7', 'application/pdf')]);
+      const done = h.hold([makeFile('report.doc', 'legacy-doc', 'application/msword')]);
       await pause();
       expect(document.getElementById(DIALOG)).toBeNull();
 

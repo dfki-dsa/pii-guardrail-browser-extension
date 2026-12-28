@@ -437,6 +437,7 @@ chrome.runtime.onMessage.addListener((message: Message, sender, sendResponse) =>
 function isBackgroundRequest(message: Message): boolean {
   return message.type === "DETECT_PII"
     || message.type === "CANCEL_DETECTION"
+    || message.type === "EXTRACT_PDF_TEXT"
     || message.type === "GET_NER_STATUS"
     || message.type === "OPEN_OPTIONS_PAGE"
     || message.type === "GET_SYSTEM_COMPATIBILITY_STATUS"
@@ -493,6 +494,19 @@ async function handleMessage(
             nerParticipated: false,
           },
           error,
+        });
+      }
+      break;
+    }
+
+    case "EXTRACT_PDF_TEXT": {
+      try {
+        const response = await withOffscreenOperation(() => chrome.runtime.sendMessage(message));
+        sendResponse(response);
+      } catch {
+        sendResponse({
+          type: "PDF_TEXT_RESULT",
+          payload: { ok: false, reason: "invalid-pdf" },
         });
       }
       break;

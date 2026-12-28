@@ -2,14 +2,24 @@ import type {
   CancelDetectionRequest,
   DetectPiiRequest,
   DetectionCanceledResponse,
+  ExtractPdfTextRequest,
   GetNerStatusRequest,
   Message,
   NerStatusResponse,
   OffscreenPongResponse,
+  PdfTextResultResponse,
   PiiResultResponse,
 } from '../shared/message-types';
 import { debugLog, initDebugFlag } from './debug';
 import { detectWithExternalNer, getNerStatus } from './detection';
+import { extractPdfText } from './pdf-extract';
+
+function decodeBase64Bytes(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
 
 initDebugFlag();
 
@@ -57,6 +67,34 @@ chrome.runtime.onMessage.addListener(
       };
       sendResponse(response);
       return false;
+    }
+
+    if (message.type === 'EXTRACT_PDF_TEXT') {
+      const { bytesBase64 } = (message as ExtractPdfTextRequest).payload;
+      let bytes: Uint8Array;
+      try {
+        bytes = decodeBase64Bytes(bytesBase64);
+      } catch {
+        const failure: PdfTextResultResponse = {
+          type: 'PDF_TEXT_RESULT',
+          payload: { ok: false, reason: 'invalid-pdf' },
+        };
+        sendResponse(failure);
+        return false;
+      }
+      extractPdfText(bytes)
+        .then((result) => {
+          const response: PdfTextResultResponse = { type: 'PDF_TEXT_RESULT', payload: result };
+          sendResponse(response);
+        })
+        .catch(() => {
+          const failure: PdfTextResultResponse = {
+            type: 'PDF_TEXT_RESULT',
+            payload: { ok: false, reason: 'invalid-pdf' },
+          };
+          sendResponse(failure);
+        });
+      return true;
     }
 
     if (message.type !== 'DETECT_PII') return false;

@@ -6,9 +6,13 @@ export const MAX_FILE_GUARD_BYTES = 1_048_576;
 export const MAX_FILE_GUARD_FILES = 10;
 /** Largest Office package read: 5 MiB compressed. Its extracted text is still held to `MAX_FILE_GUARD_BYTES`. */
 export const MAX_OFFICE_GUARD_BYTES = 5 * 1024 * 1024;
+/** Largest PDF read: 5 MiB raw bytes. Its extracted text is still held to `MAX_FILE_GUARD_BYTES`. */
+export const MAX_PDF_GUARD_BYTES = 5 * 1024 * 1024;
 
 /** Office formats converted to text before review (ADR-0003, Phase 2a). */
 export type OfficeFormat = 'docx' | 'xlsx';
+/** Formats converted to text before review (ADR-0003, Phases 2a & 3a). */
+export type ConvertedSourceFormat = OfficeFormat | 'pdf';
 
 export type TextEncodingName = 'utf-8' | 'utf-16le' | 'utf-16be';
 
@@ -154,17 +158,21 @@ const IMAGE_EXTENSIONS: ReadonlySet<string> = new Set([
 ]);
 
 export type UnsupportedFileReason =
-  /** A type that is not read: `.pdf`, `.doc`, `.docm`, anything unknown. */
+  /** A type that is not read: `.doc`, `.docm`, anything unknown. */
   | 'unsupported-type'
   | 'oversized'
   | 'binary'
   | 'encoding'
-  /** An Office package that is password-protected. */
+  /** A document that is password-protected. */
   | 'encrypted'
   /** An Office package with macros or a signature, or one that could not be read. */
   | 'invalid-office'
   /** An Office package with no text in it. */
-  | 'empty-office';
+  | 'empty-office'
+  /** A PDF that could not be read. */
+  | 'invalid-pdf'
+  /** A PDF with no extractable text layer (for example a scan). */
+  | 'empty-pdf';
 
 export type UploadFileClass =
   | {
@@ -176,6 +184,8 @@ export type UploadFileClass =
   | { kind: 'image' }
   /** Converted to text by `extractDocx` / `extractXlsx` before review. */
   | { kind: 'office'; officeFormat: OfficeFormat }
+  /** Converted to text by the offscreen PDF extractor before review. */
+  | { kind: 'pdf' }
   | { kind: 'unsupported'; reason: UnsupportedFileReason };
 
 export interface UploadFileDescriptor {
@@ -216,6 +226,13 @@ export function classifyUploadFile(
       return { kind: 'unsupported', reason: 'oversized' };
     }
     return { kind: 'office', officeFormat };
+  }
+
+  if (extension === '.pdf') {
+    if (file.size > MAX_PDF_GUARD_BYTES || (bytes && bytes.length > MAX_PDF_GUARD_BYTES)) {
+      return { kind: 'unsupported', reason: 'oversized' };
+    }
+    return { kind: 'pdf' };
   }
 
   const format = TEXT_FORMAT_BY_EXTENSION[extension];

@@ -5,8 +5,10 @@ import type { SegmentSpan } from '../../../src/shared/file-formats';
 import {
   cloneVault,
   createRuntimeDetect,
+  encodeBase64Bytes,
   prepareFileFromBytes,
   prepareOfficeFromBytes,
+  preparePdfFromBytes,
   restorePreparedFile,
   sanitizePreparedFile,
   toOutputFile,
@@ -659,5 +661,37 @@ describe('createRuntimeDetect', () => {
     sendMessage.mockRejectedValue(new Error('Extension context invalidated.'));
 
     await expect(detect('x')).rejects.toThrow('Extension context invalidated.');
+  });
+});
+
+describe('preparePdfFromBytes', () => {
+  test('converts a PDF to Markdown with convertedFrom metadata and maps failure reasons', async () => {
+    const file = { name: 'invoice.pdf', type: 'application/pdf', size: 128, lastModified: 1700000000000 };
+    const ready = await preparePdfFromBytes(file, bytes('%PDF-1.7'), async () => ({
+      ok: true,
+      format: 'md',
+      extension: '.md',
+      mimeType: 'text/markdown',
+      text: 'Hello Jane Doe\n',
+    }));
+
+    expect(ready.kind).toBe('ready');
+    if (ready.kind === 'ready') {
+      expect(ready.file.name).toBe('invoice.md');
+      expect(ready.file.format).toBe('md');
+      expect(ready.file.mimeType).toBe('text/markdown');
+      expect(ready.file.convertedFrom).toEqual({ sourceFormat: 'pdf', sourceName: 'invoice.pdf' });
+    }
+
+    const scanned = await preparePdfFromBytes(file, bytes('%PDF-1.7'), async () => ({
+      ok: false,
+      reason: 'empty-pdf',
+    }));
+    expect(scanned).toEqual({ kind: 'unsupported', reason: 'empty-pdf' });
+    expect(unsupportedReasonText('empty-pdf')).toContain('scanned PDFs');
+    expect(unsupportedReasonText('invalid-pdf')).toContain('PDF');
+
+    const sample = Uint8Array.from([0, 1, 2, 253, 254, 255]);
+    expect(Buffer.from(encodeBase64Bytes(sample), 'base64')).toEqual(Buffer.from(sample));
   });
 });
