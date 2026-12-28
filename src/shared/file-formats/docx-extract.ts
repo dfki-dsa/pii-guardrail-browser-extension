@@ -35,14 +35,29 @@ export function refusesOfficeParts(entryNames: readonly string[], macroPart: str
   });
 }
 
-/** A Markdown pipe table, or `''` when no cell holds anything. */
-export function markdownTable(rows: readonly string[][]): string {
+/** A Markdown pipe table, `''` when empty, or `null` if it would pass `limit`. */
+export function markdownTable(rows: readonly string[][], limit = MAX_FILE_GUARD_BYTES): string | null {
   const width = Math.max(0, ...rows.map((row) => row.length));
   if (!rows.some((row) => row.some((cell) => cell.trim() !== ''))) return '';
+  // Lower bound: each row writes at least `| ` + ` | ` per column + `|\n`.
+  if ((rows.length + 1) * (width * 3 + 2) > limit) return null;
   const cell = (text: string): string => text.replace(/\s*\n\s*/g, ' ').replace(/\|/g, '\\|').trim();
   const line = (row: readonly string[]): string =>
     `| ${Array.from({ length: width }, (_, i) => cell(row[i] ?? '')).join(' | ')} |`;
-  return [line(rows[0]), `| ${Array(width).fill('---').join(' | ')} |`, ...rows.slice(1).map(line)].join('\n');
+
+  const out: string[] = [];
+  let total = 0;
+  const push = (next: string): boolean => {
+    total += next.length + (out.length > 0 ? 1 : 0);
+    if (total > limit) return false;
+    out.push(next);
+    return true;
+  };
+  if (!push(line(rows[0])) || !push(`| ${Array(width).fill('---').join(' | ')} |`)) return null;
+  for (let i = 1; i < rows.length; i++) {
+    if (!push(line(rows[i]))) return null;
+  }
+  return out.join('\n');
 }
 
 /** The extracted text as a result, with the size cap of a reviewed file applied. */
@@ -60,12 +75,17 @@ export function officeText(format: 'md' | 'csv', text: string): OfficeExtractRes
 const WORD_PART = /^word\/(document|footnotes|endnotes|comments|header\d*|footer\d*)\.xml$/;
 const SEPARATOR_NOTE = /^(continuation)?[sS]eparator$/;
 
-/** The blocks of one WordprocessingML part: paragraphs, headings and tables, in order. */
-function wordBlocks(xml: string): string[] {
+/** The blocks of one WordprocessingML part: paragraphs, headings and tables, in order; `'oversized'` past `limit`. */
+function wordBlocks(xml: string, limit: number): string[] | 'oversized' {
   const blocks: string[] = [];
+  let totalChars = 0;
+  let oversized = false;
   let paragraph: string | null = null;
   let headingLevel = 0;
   let commentPrefix: string | null = null;
+  let inRun = false;
+  let runHidden = false;
+  let runBuf = '';
   let textDepth = 0;
   let delDepth = 0;
   let fallbackDepth = 0;
@@ -77,7 +97,16 @@ function wordBlocks(xml: string): string[] {
   let cell: string | null = null;
 
   const append = (text: string): void => {
-    paragraph = (paragraph ?? '') + text;
+    if (inRun) {
+      runBuf += text;
+    } else {
+      paragraph = (paragraph ?? '') + text;
+    }
+  };
+  const pushBlock = (block: string): void => {
+    totalChars += block.length + 2;
+    if (totalChars > limit) oversized = true;
+    else blocks.push(block);
   };
   /** The paragraph so far becomes a block, or joins the table cell it is in. */
   const flushParagraph = (): void => {
@@ -86,13 +115,15 @@ function wordBlocks(xml: string): string[] {
     if (text.trim() === '') return;
     if (cell !== null) {
       cell = cell === '' ? text : `${cell} ${text}`;
+      if (totalChars + cell.length > limit) oversized = true;
     } else {
-      blocks.push(`${commentPrefix ?? ''}${headingLevel > 0 ? `${'#'.repeat(headingLevel)} ` : ''}${text}`);
+      pushBlock(`${commentPrefix ?? ''}${headingLevel > 0 ? `${'#'.repeat(headingLevel)} ` : ''}${text}`);
       commentPrefix = null;
     }
   };
 
   forEachXmlToken(xml, (token) => {
+    if (oversized) return;
     if (token.kind === 'text') {
       if (textDepth > 0 && delDepth === 0 && fallbackDepth === 0 && instrDepth === 0 && !separatorNote) {
         append(token.text);
@@ -110,6 +141,25 @@ function wordBlocks(xml: string): string[] {
           headingLevel = 0;
         } else if (token.kind === 'close') {
           flushParagraph();
+        }
+        return;
+      case 'w:r':
+        if (opening) {
+          inRun = true;
+          runHidden = false;
+          runBuf = '';
+        } else if (token.kind === 'close') {
+          if (!runHidden && runBuf) paragraph = (paragraph ?? '') + runBuf;
+          inRun = false;
+          runHidden = false;
+          runBuf = '';
+        }
+        return;
+      case 'w:vanish':
+      case 'w:specVanish':
+        if (inRun && token.kind !== 'close') {
+          const val = token.attrs['w:val']?.toLowerCase();
+          runHidden = val !== '0' && val !== 'false';
         }
         return;
       case 'w:pStyle': {
@@ -145,8 +195,9 @@ function wordBlocks(xml: string): string[] {
         } else if (token.kind === 'close') {
           tableDepth--;
           if (tableDepth === 0) {
-            const rendered = markdownTable(table);
-            if (rendered) blocks.push(rendered);
+            const rendered = markdownTable(table, Math.max(0, limit - totalChars));
+            if (rendered === null) oversized = true;
+            else if (rendered) pushBlock(rendered);
           }
         }
         return;
@@ -182,9 +233,9 @@ function wordBlocks(xml: string): string[] {
         return;
     }
   });
+  if (oversized) return 'oversized';
   flushParagraph();
-
-  return blocks;
+  return oversized ? 'oversized' : blocks;
 }
 
 export async function extractDocx(bytes: Uint8Array): Promise<OfficeExtractResult> {
@@ -207,9 +258,17 @@ export async function extractDocx(bytes: Uint8Array): Promise<OfficeExtractResul
 
   const decoder = new TextDecoder();
   const blocks: string[] = [];
+  let remaining = MAX_FILE_GUARD_BYTES;
   for (const name of order) {
     const part = zip.entries.get(name);
-    if (part) blocks.push(...wordBlocks(decoder.decode(part)));
+    if (!part) continue;
+    const partBlocks = wordBlocks(decoder.decode(part), remaining);
+    if (partBlocks === 'oversized') return { ok: false, reason: 'oversized' };
+    for (const block of partBlocks) {
+      remaining -= block.length + 2;
+      if (remaining < 0) return { ok: false, reason: 'oversized' };
+      blocks.push(block);
+    }
   }
   return officeText('md', blocks.join('\n\n'));
 }

@@ -74,4 +74,69 @@ describe('extractXlsx', () => {
     expect(await extractXlsx(wide)).toEqual({ ok: false, reason: 'oversized' });
     expect(await extractXlsx(tall)).toEqual({ ok: false, reason: 'oversized' });
   });
+
+  test('omitted empty rows are preserved using the row r attribute', async () => {
+    const rows =
+      '<row r="1"><c r="A1" t="inlineStr"><is><t>Header</t></is></c></row>' +
+      '<row r="3"><c r="A3" t="inlineStr"><is><t>RowThree</t></is></c></row>';
+
+    const result = await extractXlsx(xlsxBytes([{ name: 'Gaps', rows }]));
+
+    expect(result.ok && result.text).toBe('Header\n\nRowThree\n');
+  });
+
+  test('decodes SpreadsheetML _xHHHH_ escapes in shared, inline, and cached formula strings without double-decoding', async () => {
+    const shared = ['<t>Jane_x0020_Doe</t>', '<t>literal_x005F_x000A_keep</t>'];
+    const rows =
+      '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>' +
+      '<row r="2"><c r="A2" t="inlineStr"><is><t>a_x000A_b</t></is></c><c r="B2" t="str"><v>ok_x0041_</v></c></row>';
+
+    const result = await extractXlsx(xlsxBytes([{ name: 'Escapes', rows }], shared));
+
+    expect(result.ok && result.text).toBe('Jane Doe,literal_x000A_keep\n"a\nb",okA\n');
+  });
+
+  test('skips hidden rows and hidden columns', async () => {
+    const sheetXml =
+      '<?xml version="1.0"?>' +
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+      '<cols><col min="2" max="2" hidden="1"/></cols>' +
+      '<sheetData>' +
+      '<row r="1"><c r="A1" t="inlineStr"><is><t>Name</t></is></c><c r="B1" t="inlineStr"><is><t>SecretCol</t></is></c><c r="C1" t="inlineStr"><is><t>Role</t></is></c></row>' +
+      '<row r="2" hidden="1"><c r="A2" t="inlineStr"><is><t>HiddenRow</t></is></c><c r="B2" t="inlineStr"><is><t>HiddenCell</t></is></c><c r="C2" t="inlineStr"><is><t>HiddenRole</t></is></c></row>' +
+      '<row r="3"><c r="A3" t="inlineStr"><is><t>Ada</t></is></c><c r="B3" t="inlineStr"><is><t>SSN-999</t></is></c><c r="C3" t="inlineStr"><is><t>Eng</t></is></c></row>' +
+      '</sheetData></worksheet>';
+    const workbook =
+      '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>';
+    const rels =
+      '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>';
+
+    const result = await extractXlsx(
+      packageBytes({ 'xl/workbook.xml': workbook, 'xl/_rels/workbook.xml.rels': rels, 'xl/worksheets/sheet1.xml': sheetXml }),
+    );
+
+    expect(result.ok && result.text).toBe('Name,Role\nAda,Eng\n');
+  });
+
+  test('rejects shared-string amplification and wide sparse grids before exhausting memory', async () => {
+    const big = 'A'.repeat(20_000);
+    // 100 cells referencing one 20 KB shared string = 2 MB expanded from a tiny XML sheet.
+    const amplifiedRows = Array.from(
+      { length: 100 },
+      (_, i) => `<row r="${i + 1}"><c r="A${i + 1}" t="s"><v>0</v></c></row>`,
+    ).join('');
+    expect(await extractXlsx(xlsxBytes([{ name: 'Amp', rows: amplifiedRows }], [`<t>${big}</t>`]))).toEqual({
+      ok: false,
+      reason: 'oversized',
+    });
+
+    // Sparse wide grid: 4,000 rows × 300 columns = 1.2M commas in CSV output even with 1 cell at col 300.
+    const sparseWide =
+      `<row r="1"><c r="KN1" t="inlineStr"><is><t>x</t></is></c></row>` +
+      `<row r="4000"><c r="A4000" t="inlineStr"><is><t>y</t></is></c></row>`;
+    expect(await extractXlsx(xlsxBytes([{ name: 'Sparse', rows: sparseWide }]))).toEqual({
+      ok: false,
+      reason: 'oversized',
+    });
+  });
 });

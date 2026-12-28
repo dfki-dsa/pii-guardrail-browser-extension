@@ -6,6 +6,7 @@
  * formulas, no formatting, no comments, no hidden sheets.
  */
 
+import { MAX_FILE_GUARD_BYTES } from './encoding';
 import { markdownTable, officeText, refusesOfficeParts, zipFailure, type OfficeExtractResult } from './docx-extract';
 import { forEachXmlToken } from './xml-text';
 import { readZipEntries } from './zip-reader';
@@ -17,10 +18,24 @@ const WORKBOOK = 'xl/workbook.xml';
 const WORKBOOK_RELS = 'xl/_rels/workbook.xml.rels';
 const SHARED_STRINGS = 'xl/sharedStrings.xml';
 const WORKSHEET = /^xl\/worksheets\/[^/]+\.xml$/;
+const XLSX_ESCAPE = /_x([0-9a-fA-F]{4})_/g;
 
 interface Sheet {
   name: string;
   rows: string[][];
+}
+
+function isXmlTrue(value: string | undefined): boolean {
+  return value === '1' || value === 'true';
+}
+
+/** Decode SpreadsheetML `_xHHHH_` escapes in one pass so `_x005F_x000A_` becomes `_x000A_`. */
+function decodeXlsxEscapes(text: string): string {
+  if (!text.includes('_x')) return text;
+  return text.replace(XLSX_ESCAPE, (match, hex: string) => {
+    const code = parseInt(hex, 16);
+    return code > 0 && (code < 0xd800 || code > 0xdfff) ? String.fromCharCode(code) : match;
+  });
 }
 
 /** The element name without its namespace prefix. */
@@ -62,7 +77,10 @@ function parseWorkbook(xml: string, targets: Map<string, string>): Array<{ name:
     const target = targets.get(token.attrs['r:id'] ?? '');
     if (!target) return;
     const relative = target.replace(/\\/g, '/').replace(/^\.\//, '');
-    sheets.push({ name: token.attrs.name ?? '', path: relative.startsWith('/') ? relative.slice(1) : `xl/${relative}` });
+    sheets.push({
+      name: decodeXlsxEscapes(token.attrs.name ?? ''),
+      path: relative.startsWith('/') ? relative.slice(1) : `xl/${relative}`,
+    });
   });
   return sheets;
 }
@@ -82,7 +100,7 @@ function parseSharedStrings(xml: string): string[] {
     if (name === 'si') {
       if (token.kind === 'open') current = '';
       else if (token.kind === 'close' && current !== null) {
-        strings.push(current);
+        strings.push(decodeXlsxEscapes(current));
         current = null;
       }
     } else if (name === 't') {
@@ -98,19 +116,33 @@ function parseSharedStrings(xml: string): string[] {
 function cellText(type: string, value: string, shared: readonly string[]): string {
   if (type === 's') return value === '' ? '' : shared[Number(value)] ?? '';
   if (type === 'b') return value === '' ? '' : value === '1' ? 'TRUE' : 'FALSE';
+  if (type === 'inlineStr' || type === 'str') return decodeXlsxEscapes(value);
   return value;
 }
 
-/** The cell values of one worksheet, trailing empty cells and rows dropped; `'oversized'` past the caps. */
-function parseSheet(xml: string, shared: readonly string[]): string[][] | 'oversized' {
+/** Parse a 1-based positive integer row attribute into a 0-based index, or null. */
+function rowIndexFromAttr(attr: string | undefined): number | null {
+  if (!attr || !/^\d+$/.test(attr)) return null;
+  const parsed = Number(attr);
+  return parsed >= 1 ? parsed - 1 : null;
+}
+
+/** The visible cell values of one worksheet, preserving omitted blank rows; `'oversized'` past the caps. */
+function parseSheet(xml: string, shared: readonly string[], charBudget: number): string[][] | 'oversized' {
   const rows: string[][] = [];
+  const hiddenCols: Array<{ min: number; max: number }> = [];
+  const isHiddenCol = (col: number): boolean => hiddenCols.some((range) => col >= range.min && col <= range.max);
+
+  let nextRow = 0;
   let row: string[] | null = null;
+  let skipRow = false;
   let nextColumn = 0;
   let cell: { column: number; type: string } | null = null;
   let value = '';
   let inValue = false;
   let inText = false;
   let phoneticDepth = 0;
+  let estChars = 0;
   let oversized = false;
 
   forEachXmlToken(xml, (token) => {
@@ -122,27 +154,70 @@ function parseSheet(xml: string, shared: readonly string[]): string[][] | 'overs
     const name = localName(token.name);
     const opening = token.kind === 'open';
     switch (name) {
+      case 'col': {
+        if (token.kind === 'close' || !isXmlTrue(token.attrs.hidden)) return;
+        const min = Number(token.attrs.min);
+        const max = Number(token.attrs.max ?? token.attrs.min);
+        if (Number.isInteger(min) && Number.isInteger(max) && min >= 1 && max >= min) {
+          hiddenCols.push({ min: min - 1, max: Math.min(max - 1, MAX_XLSX_COLS - 1) });
+        }
+        return;
+      }
       case 'row': {
-        if (opening) {
-          row = [];
-          nextColumn = 0;
+        if (token.kind === 'close') {
+          if (!skipRow && row) {
+            while (row.length > 0 && row[row.length - 1] === '') row.pop();
+            rows.push(row);
+            estChars += 1;
+            if (rows.length > MAX_XLSX_ROWS || estChars > charBudget) oversized = true;
+          }
+          row = null;
+          skipRow = false;
           return;
         }
-        // A self-closing row has formatting and no cells; it still takes its place.
-        const done = token.kind === 'self' ? [] : row;
-        if (done) {
-          while (done.length > 0 && done[done.length - 1] === '') done.pop();
-          rows.push(done);
-          if (rows.length > MAX_XLSX_ROWS) oversized = true;
+        const index = rowIndexFromAttr(token.attrs.r) ?? nextRow;
+        if (index >= MAX_XLSX_ROWS) {
+          oversized = true;
+          return;
         }
-        row = null;
+        // Preserve blank rows SpreadsheetML omitted between written `<row>` elements.
+        const omitted = Math.max(0, index - nextRow);
+        if (rows.length + omitted + 1 > MAX_XLSX_ROWS || estChars + omitted > charBudget) {
+          oversized = true;
+          return;
+        }
+        for (let g = 0; g < omitted; g++) rows.push([]);
+        estChars += omitted;
+        nextRow = index + 1;
+        nextColumn = 0;
+
+        if (isXmlTrue(token.attrs.hidden)) {
+          skipRow = true;
+          row = null;
+          return;
+        }
+        skipRow = false;
+        if (opening) {
+          row = [];
+        } else {
+          // A self-closing visible row has formatting and no cells; it still takes its place.
+          rows.push([]);
+          estChars += 1;
+          if (rows.length > MAX_XLSX_ROWS || estChars > charBudget) oversized = true;
+        }
         return;
       }
       case 'c': {
+        if (skipRow) return;
         if (token.kind === 'close') {
           if (row && cell) {
             const text = cellText(cell.type, value, shared);
             if (text !== '') {
+              estChars += text.length + 1;
+              if (estChars > charBudget) {
+                oversized = true;
+                return;
+              }
               while (row.length < cell.column) row.push('');
               row[cell.column] = text;
             }
@@ -156,7 +231,7 @@ function parseSheet(xml: string, shared: readonly string[]): string[][] | 'overs
           return;
         }
         nextColumn = column + 1;
-        if (opening) {
+        if (opening && !isHiddenCol(column)) {
           cell = { column, type: token.attrs.t ?? '' };
           value = '';
         }
@@ -177,15 +252,31 @@ function parseSheet(xml: string, shared: readonly string[]): string[][] | 'overs
   });
 
   if (oversized) return 'oversized';
+  if (hiddenCols.length > 0) {
+    for (let i = 0; i < rows.length; i++) {
+      const visible = rows[i].filter((_, col) => !isHiddenCol(col));
+      while (visible.length > 0 && visible[visible.length - 1] === '') visible.pop();
+      rows[i] = visible;
+    }
+  }
   while (rows.length > 0 && rows[rows.length - 1].length === 0) rows.pop();
   return rows;
 }
 
-/** RFC 4180: comma-separated, LF line endings, quoted where a cell needs it. */
-function csvOf(rows: readonly string[][]): string {
+/** RFC 4180 CSV bounded to `limit` characters, or `null` if it would exceed it. */
+function csvOf(rows: readonly string[][], limit = MAX_FILE_GUARD_BYTES): string | null {
   const width = Math.max(0, ...rows.map((row) => row.length));
+  if (rows.length * Math.max(1, width) > limit) return null;
   const quote = (text: string): string => (/[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text);
-  return rows.map((row) => Array.from({ length: width }, (_, i) => quote(row[i] ?? '')).join(',')).join('\n');
+  const lines: string[] = [];
+  let total = 0;
+  for (const row of rows) {
+    const line = Array.from({ length: width }, (_, i) => quote(row[i] ?? '')).join(',');
+    total += line.length + (lines.length > 0 ? 1 : 0);
+    if (total > limit) return null;
+    lines.push(line);
+  }
+  return lines.join('\n');
 }
 
 export async function extractXlsx(bytes: Uint8Array): Promise<OfficeExtractResult> {
@@ -205,14 +296,36 @@ export async function extractXlsx(bytes: Uint8Array): Promise<OfficeExtractResul
   };
   const shared = parseSharedStrings(part(SHARED_STRINGS));
   const sheets: Sheet[] = [];
+  let remaining = MAX_FILE_GUARD_BYTES;
   for (const { name, path } of parseWorkbook(part(WORKBOOK), parseRelationships(part(WORKBOOK_RELS)))) {
     if (!zip.entries.has(path)) continue;
-    const rows = parseSheet(part(path), shared);
+    const rows = parseSheet(part(path), shared, remaining);
     if (rows === 'oversized') return { ok: false, reason: 'oversized' };
-    if (rows.length > 0) sheets.push({ name, rows });
+    if (rows.length > 0) {
+      for (const r of rows) for (const c of r) remaining -= c.length;
+      if (remaining < 0) return { ok: false, reason: 'oversized' };
+      sheets.push({ name, rows });
+    }
   }
 
   if (sheets.length === 0) return { ok: false, reason: 'empty-office' };
-  if (sheets.length === 1) return officeText('csv', csvOf(sheets[0].rows));
-  return officeText('md', sheets.map((sheet) => `## ${sheet.name}\n\n${markdownTable(sheet.rows)}`).join('\n\n'));
+  if (sheets.length === 1) {
+    const csv = csvOf(sheets[0].rows, MAX_FILE_GUARD_BYTES);
+    return csv === null ? { ok: false, reason: 'oversized' } : officeText('csv', csv);
+  }
+
+  const sections: string[] = [];
+  let total = 0;
+  for (const sheet of sheets) {
+    const heading = `## ${sheet.name}\n\n`;
+    const budget = MAX_FILE_GUARD_BYTES - total - heading.length - (sections.length > 0 ? 2 : 0);
+    if (budget <= 0) return { ok: false, reason: 'oversized' };
+    const table = markdownTable(sheet.rows, budget);
+    if (table === null) return { ok: false, reason: 'oversized' };
+    const section = `${heading}${table}`;
+    total += section.length + (sections.length > 0 ? 2 : 0);
+    if (total > MAX_FILE_GUARD_BYTES) return { ok: false, reason: 'oversized' };
+    sections.push(section);
+  }
+  return officeText('md', sections.join('\n\n'));
 }
