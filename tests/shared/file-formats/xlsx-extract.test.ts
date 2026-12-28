@@ -139,4 +139,19 @@ describe('extractXlsx', () => {
       reason: 'oversized',
     });
   });
+
+  test('trailing empty formatted and hidden rows do not trigger oversized', async () => {
+    const rows =
+      '<row r="1"><c r="SR1" t="inlineStr"><is><t>x</t></is></c></row>' +
+      '<row r="3000"/>' +
+      '<row r="3001" hidden="1"><c r="A3001" t="inlineStr"><is><t>secret</t></is></c></row>';
+
+    const result = await extractXlsx(xlsxBytes([{ name: 'Trailing', rows }]));
+
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.text.endsWith(',x\n')).toBe(true);
+      expect(result.text).not.toContain('secret');
+    }
+  });
 });

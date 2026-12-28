@@ -138,6 +138,7 @@ function parseSheet(xml: string, shared: readonly string[], charBudget: number):
   };
 
   let nextRow = 0;
+  let pendingBlanks = 0;
   let row: string[] | null = null;
   let skipRow = false;
   let nextColumn = 0;
@@ -173,10 +174,20 @@ function parseSheet(xml: string, shared: readonly string[], charBudget: number):
         if (token.kind === 'close') {
           if (!skipRow && row) {
             while (row.length > 0 && row[row.length - 1] === '') row.pop();
-            rows.push(row);
-            estChars += 1;
-            if (rows.length > MAX_XLSX_ROWS || estChars > charBudget || rows.length * Math.max(1, maxWidth) > charBudget) {
-              oversized = true;
+            if (row.length === 0) {
+              pendingBlanks += 1;
+            } else {
+              const totalRows = rows.length + pendingBlanks + 1;
+              const width = Math.max(maxWidth, row.length);
+              if (totalRows > MAX_XLSX_ROWS || estChars + pendingBlanks + 1 > charBudget || totalRows * width > charBudget) {
+                oversized = true;
+              } else {
+                for (let g = 0; g < pendingBlanks; g++) rows.push([]);
+                estChars += pendingBlanks + 1;
+                pendingBlanks = 0;
+                maxWidth = width;
+                rows.push(row);
+              }
             }
           }
           row = null;
@@ -184,22 +195,7 @@ function parseSheet(xml: string, shared: readonly string[], charBudget: number):
           return;
         }
         const index = rowIndexFromAttr(token.attrs.r) ?? nextRow;
-        if (index >= MAX_XLSX_ROWS) {
-          oversized = true;
-          return;
-        }
-        // Preserve blank rows SpreadsheetML omitted between written `<row>` elements.
-        const omitted = Math.max(0, index - nextRow);
-        if (
-          rows.length + omitted + 1 > MAX_XLSX_ROWS ||
-          estChars + omitted > charBudget ||
-          (rows.length + omitted + 1) * Math.max(1, maxWidth) > charBudget
-        ) {
-          oversized = true;
-          return;
-        }
-        for (let g = 0; g < omitted; g++) rows.push([]);
-        estChars += omitted;
+        pendingBlanks += Math.max(0, index - nextRow);
         nextRow = index + 1;
         nextColumn = 0;
 
@@ -212,12 +208,8 @@ function parseSheet(xml: string, shared: readonly string[], charBudget: number):
         if (opening) {
           row = [];
         } else {
-          // A self-closing visible row has formatting and no cells; it still takes its place.
-          rows.push([]);
-          estChars += 1;
-          if (rows.length > MAX_XLSX_ROWS || estChars > charBudget || rows.length * Math.max(1, maxWidth) > charBudget) {
-            oversized = true;
-          }
+          // Defer empty formatted rows until a later populated row appears.
+          pendingBlanks += 1;
         }
         return;
       }
@@ -227,13 +219,13 @@ function parseSheet(xml: string, shared: readonly string[], charBudget: number):
           if (row && cell) {
             const text = cellText(cell.type, value, shared);
             if (text !== '') {
+              const totalRows = rows.length + pendingBlanks + 1;
               const width = Math.max(maxWidth, cell.column + 1);
               estChars += text.length + 1;
-              if (estChars > charBudget || (rows.length + 1) * width > charBudget) {
+              if (totalRows > MAX_XLSX_ROWS || estChars + pendingBlanks > charBudget || totalRows * width > charBudget) {
                 oversized = true;
                 return;
               }
-              maxWidth = width;
               while (row.length < cell.column) row.push('');
               row[cell.column] = text;
             }
@@ -268,7 +260,6 @@ function parseSheet(xml: string, shared: readonly string[], charBudget: number):
   });
 
   if (oversized) return 'oversized';
-  while (rows.length > 0 && rows[rows.length - 1].length === 0) rows.pop();
   return rows;
 }
 
