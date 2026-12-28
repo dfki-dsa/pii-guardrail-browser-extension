@@ -6,13 +6,16 @@ import {
   cloneVault,
   createRuntimeDetect,
   prepareFileFromBytes,
+  prepareOfficeFromBytes,
   restorePreparedFile,
   sanitizePreparedFile,
   toOutputFile,
+  unsupportedReasonText,
   type PreparedFile,
 } from '../../../src/shared/file-review/file-pipeline';
 import { findManualSpans } from '../../../src/shared/file-review/review-groups';
 import { emptyVaultData, updateRecord } from '../../../src/shared/identity-vault';
+import { packageBytes, wordDocument, xlsxBytes } from '../file-formats/office-fixtures';
 
 function bytes(text: string, bom = false): Uint8Array {
   const body = new TextEncoder().encode(text);
@@ -57,6 +60,79 @@ describe('prepareFileFromBytes', () => {
       kind: 'unsupported',
       reason: 'encoding',
     });
+    // An Office package is converted by `prepareOfficeFromBytes`, not read here.
+    expect(prepareFileFromBytes(descriptor('report.docx'), bytes('PK'))).toEqual({
+      kind: 'unsupported',
+      reason: 'unsupported-type',
+    });
+  });
+});
+
+describe('prepareOfficeFromBytes', () => {
+  const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const descriptor = (name: string, data: Uint8Array) => ({ name, type: DOCX, size: data.length, lastModified: 1234 });
+
+  test('a .docx becomes a Markdown file named after it, scanned and sanitized like any text file', async () => {
+    const data = packageBytes({
+      'word/document.xml': wordDocument('<w:p><w:r><w:t>Call </w:t></w:r><w:r><w:t>Jane Doe</w:t></w:r></w:p>'),
+    });
+
+    const result = await prepareOfficeFromBytes(descriptor('Jane_Doe_report.docx', data), 'docx', data);
+
+    if (result.kind !== 'ready') throw new Error(`expected a readable file, got ${result.kind}`);
+    const file = result.file;
+    expect(file.name).toBe('Jane_Doe_report.md');
+    expect(file.format).toBe('md');
+    expect(file.mimeType).toBe('text/markdown');
+    expect(file.lastModified).toBe(1234);
+    expect(file.decoded).toEqual({ kind: 'text', text: 'Call Jane Doe\n', encoding: 'utf-8', bom: new Uint8Array(0) });
+    expect(file.convertedFrom).toEqual({ sourceFormat: 'docx', sourceName: 'Jane_Doe_report.docx' });
+    expect(file.filenameSegmentIndex).toBe(1);
+
+    const sanitized = sanitizePreparedFile(file, spans(file, 'Jane Doe'), { defaultMode: 'placeholder' });
+    if (!sanitized.ok) throw new Error(sanitized.reason);
+    expect(sanitized.text).toBe('Call [PERSON_1]\n');
+    expect(sanitized.filename).toBe('[PERSON_1]_report.md');
+    const output = toOutputFile(file, sanitized);
+    expect(output.name).toBe('[PERSON_1]_report.md');
+    expect(output.type).toBe('text/markdown');
+  });
+
+  test('a one-sheet .xlsx becomes a CSV file whose cells are scanned one by one', async () => {
+    const data = xlsxBytes([
+      {
+        name: 'People',
+        rows:
+          '<row><c r="A1" t="inlineStr"><is><t>name</t></is></c><c r="B1" t="inlineStr"><is><t>email</t></is></c></row>' +
+          '<row><c r="A2" t="inlineStr"><is><t>Jane Doe</t></is></c><c r="B2" t="inlineStr"><is><t>jane@example.com</t></is></c></row>',
+      },
+    ]);
+
+    const result = await prepareOfficeFromBytes({ ...descriptor('people.xlsx', data), type: '' }, 'xlsx', data);
+
+    if (result.kind !== 'ready') throw new Error(`expected a readable file, got ${result.kind}`);
+    expect(result.file.name).toBe('people.csv');
+    expect(result.file.format).toBe('csv');
+    expect(result.file.mimeType).toBe('text/csv');
+    expect(result.file.decoded.text).toBe('name,email\nJane Doe,jane@example.com\n');
+    expect(result.file.doc.fallbackPlainText).toBe(false);
+    expect(result.file.segments.map((segment) => segment.value)).toEqual(['name', 'email', 'Jane Doe', 'jane@example.com', 'people']);
+
+    const sanitized = sanitizePreparedFile(result.file, spans(result.file, 'Jane Doe'), { defaultMode: 'placeholder' });
+    expect(sanitized.ok && sanitized.text).toBe('name,email\n[PERSON_1],jane@example.com\n');
+  });
+
+  test('what cannot be converted is reported with a reason that has words', async () => {
+    const macro = packageBytes({ 'word/document.xml': wordDocument('<w:p><w:r><w:t>x</w:t></w:r></w:p>'), 'word/vbaProject.bin': '' });
+    const empty = packageBytes({ 'word/document.xml': wordDocument('') });
+    const ole = Uint8Array.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+
+    expect(await prepareOfficeFromBytes(descriptor('m.docx', macro), 'docx', macro)).toEqual({ kind: 'unsupported', reason: 'invalid-office' });
+    expect(await prepareOfficeFromBytes(descriptor('e.docx', empty), 'docx', empty)).toEqual({ kind: 'unsupported', reason: 'empty-office' });
+    expect(await prepareOfficeFromBytes(descriptor('p.xlsx', ole), 'xlsx', ole)).toEqual({ kind: 'unsupported', reason: 'encrypted' });
+    expect(unsupportedReasonText('invalid-office')).toContain('macros');
+    expect(unsupportedReasonText('empty-office')).toContain('no readable text');
+    expect(unsupportedReasonText('encrypted')).toContain('password');
   });
 });
 

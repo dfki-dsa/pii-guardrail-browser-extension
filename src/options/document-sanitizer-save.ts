@@ -81,7 +81,9 @@ export function createSanitizerSaver(deps: SanitizerSaveDeps): SanitizerSaver {
     const token = reviewToken;
     // A second click while the first is still being saved.
     if (destroyed || savingToken === token) return;
-    if (spans.length === 0) {
+    // A converted Office document is worth saving with nothing replaced: the
+    // text file is the deliverable. Then there is nothing for the vault to do.
+    if (spans.length === 0 && !prepared.convertedFrom) {
       deps.say('Nothing was selected, so there is nothing to replace.');
       return;
     }
@@ -95,7 +97,7 @@ export function createSanitizerSaver(deps: SanitizerSaveDeps): SanitizerSaver {
     try {
       let rebuilt: Rebuilt;
 
-      if (deps.vaultEnabled()) {
+      if (deps.vaultEnabled() && spans.length > 0) {
         // Rebuilt inside the transaction: on the vault as storage holds it,
         // and again on a newer one if another tab saved identities between
         // the read and the write. The placeholders in the file that is
@@ -147,8 +149,9 @@ export function createSanitizerSaver(deps: SanitizerSaveDeps): SanitizerSaver {
       sessionMap = rebuilt.entityMap;
       deps.download(new Blob([rebuilt.bytes as BlobPart], { type: prepared.mimeType }), rebuilt.filename);
       deps.closeReview();
+      const from = prepared.convertedFrom ? `, converted from ${prepared.convertedFrom.sourceName}` : '';
       deps.say(
-        `Saved ${rebuilt.filename} with ${rebuilt.replacedCount} ${rebuilt.replacedCount === 1 ? 'item' : 'items'} replaced.`,
+        `Saved ${rebuilt.filename} with ${rebuilt.replacedCount} ${rebuilt.replacedCount === 1 ? 'item' : 'items'} replaced${from}.`,
       );
     } catch (error) {
       if (current()) {

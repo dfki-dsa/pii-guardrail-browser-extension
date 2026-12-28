@@ -4,6 +4,11 @@ import type { FileFormat } from './types';
 export const MAX_FILE_GUARD_BYTES = 1_048_576;
 /** Most files reviewed in one attach, drop or paste. */
 export const MAX_FILE_GUARD_FILES = 10;
+/** Largest Office package read: 5 MiB compressed. Its extracted text is still held to `MAX_FILE_GUARD_BYTES`. */
+export const MAX_OFFICE_GUARD_BYTES = 5 * 1024 * 1024;
+
+/** Office formats converted to text before review (ADR-0003, Phase 2a). */
+export type OfficeFormat = 'docx' | 'xlsx';
 
 export type TextEncodingName = 'utf-8' | 'utf-16le' | 'utf-16be';
 
@@ -133,6 +138,11 @@ const TEXT_FORMAT_BY_EXTENSION: Readonly<Record<string, FileFormat>> = {
   '.json': 'json',
 };
 
+const OFFICE_FORMAT_BY_EXTENSION: Readonly<Record<string, OfficeFormat>> = {
+  '.docx': 'docx',
+  '.xlsx': 'xlsx',
+};
+
 const IMAGE_EXTENSIONS: ReadonlySet<string> = new Set([
   '.png',
   '.jpg',
@@ -144,11 +154,17 @@ const IMAGE_EXTENSIONS: ReadonlySet<string> = new Set([
 ]);
 
 export type UnsupportedFileReason =
-  /** A type Phase 1 does not read: `.pdf`, `.docx`, anything unknown. */
+  /** A type that is not read: `.pdf`, `.doc`, `.docm`, anything unknown. */
   | 'unsupported-type'
   | 'oversized'
   | 'binary'
-  | 'encoding';
+  | 'encoding'
+  /** An Office package that is password-protected. */
+  | 'encrypted'
+  /** An Office package with macros or a signature, or one that could not be read. */
+  | 'invalid-office'
+  /** An Office package with no text in it. */
+  | 'empty-office';
 
 export type UploadFileClass =
   | {
@@ -158,6 +174,8 @@ export type UploadFileClass =
       decoded?: DecodedText;
     }
   | { kind: 'image' }
+  /** Converted to text by `extractDocx` / `extractXlsx` before review. */
+  | { kind: 'office'; officeFormat: OfficeFormat }
   | { kind: 'unsupported'; reason: UnsupportedFileReason };
 
 export interface UploadFileDescriptor {
@@ -190,6 +208,14 @@ export function classifyUploadFile(
   if (IMAGE_EXTENSIONS.has(extension)) return { kind: 'image' };
   if (extension === '' && typeof file.type === 'string' && /^image\//i.test(file.type)) {
     return { kind: 'image' };
+  }
+
+  const officeFormat = OFFICE_FORMAT_BY_EXTENSION[extension];
+  if (officeFormat) {
+    if (file.size > MAX_OFFICE_GUARD_BYTES || (bytes && bytes.length > MAX_OFFICE_GUARD_BYTES)) {
+      return { kind: 'unsupported', reason: 'oversized' };
+    }
+    return { kind: 'office', officeFormat };
   }
 
   const format = TEXT_FORMAT_BY_EXTENSION[extension];
