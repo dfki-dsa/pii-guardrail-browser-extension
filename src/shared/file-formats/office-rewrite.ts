@@ -269,7 +269,7 @@ function buildRebuilder(
         const safeName = sanitizeSheetName(replacement.value, usedSheetNames);
         const updatedTag = binding.rawTag.replace(
           /(\bname\s*=\s*)(?:"[^"]*"|'[^']*')/,
-          `$1"${escapeXmlAttr(safeName)}"`,
+          (_match, prefix: string) => `${prefix}"${escapeXmlAttr(safeName)}"`,
         );
         addSplice(binding.part, { start: binding.tagStart, end: binding.tagEnd, replacement: updatedTag });
       } else {
