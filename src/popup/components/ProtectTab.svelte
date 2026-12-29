@@ -6,6 +6,7 @@
 	import LegalCard from './LegalCard.svelte';
 	import MaintenanceCard from './MaintenanceCard.svelte';
 	import AutoModeCard from './AutoModeCard.svelte';
+	import ExperimentalCard from './ExperimentalCard.svelte';
 	import ProtectionStatusCard from './ProtectionStatusCard.svelte';
 
 	let {
@@ -14,6 +15,9 @@
 		vault,
 		autoMode,
 		setAutoMode,
+		fileUploadGuardEnabled,
+		setFileUploadGuardEnabled,
+		openDocumentSanitizer,
 		openPrivacyPolicy,
 		openTermsOfUse,
 		openImpressum
@@ -23,6 +27,9 @@
 		vault: VaultModel;
 		autoMode: Writable<boolean>;
 		setAutoMode: (enabled: boolean) => Promise<void>;
+		fileUploadGuardEnabled: Writable<boolean>;
+		setFileUploadGuardEnabled: (enabled: boolean) => Promise<void>;
+		openDocumentSanitizer: () => void;
 		openPrivacyPolicy: () => void;
 		openTermsOfUse: () => void;
 		openImpressum: () => void;
@@ -39,6 +46,7 @@
 		composerMatch={protection.composerMatch}
 	/>
 	<AutoModeCard {autoMode} {setAutoMode} />
+	<ExperimentalCard {fileUploadGuardEnabled} {setFileUploadGuardEnabled} {openDocumentSanitizer} />
 	<CategoryChipsCard
 		categories={categories.categories}
 		enabledCount={categories.enabledCount}
