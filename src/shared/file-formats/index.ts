@@ -135,6 +135,7 @@ function computeSegmentReplacements(
       value: result.text,
       insertions: result.replacements.map((entry) => ({
         sourceStart: entry.startChar,
+        sourceEnd: entry.endChar,
         outStart: entry.outStart,
         outEnd: entry.outEnd,
         replacement: entry.replacement,

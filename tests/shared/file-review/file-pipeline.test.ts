@@ -133,7 +133,7 @@ describe('prepareOfficeFromBytes', () => {
     if (inPlace.kind !== 'ready') throw new Error(`expected a readable file, got ${inPlace.kind}`);
     expect(inPlace.file.name).toBe('people.xlsx');
     expect(inPlace.file.officeRewrite?.sourceFormat).toBe('xlsx');
-    expect(inPlace.file.segments.map((segment) => segment.value)).toEqual(['name', 'email', 'Jane Doe', 'jane@example.com', 'people']);
+    expect(inPlace.file.segments.map((segment) => segment.value)).toEqual(['People', 'name', 'email', 'Jane Doe', 'jane@example.com', 'people']);
 
     const withFormula = xlsxBytes([
       {

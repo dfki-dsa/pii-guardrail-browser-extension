@@ -48,7 +48,8 @@ interface TextRunSpan {
 
 type RewriteBinding =
   | { kind: 'runs'; part: string; tagName: string; runs: TextRunSpan[] }
-  | { kind: 'xlsx-num-cell'; part: string; cellStart: number; cellEnd: number; keptAttrs: string };
+  | { kind: 'xlsx-num-cell'; part: string; cellStart: number; cellEnd: number; keptAttrs: string }
+  | { kind: 'xlsx-sheet-name'; part: string; tagStart: number; tagEnd: number; rawTag: string };
 
 const EMPTY_CORE_XML =
   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
@@ -125,6 +126,79 @@ function applySplices(source: string, splices: TextSplice[]): string {
   return out;
 }
 
+const MAX_XLSX_SHEET_NAME = 31;
+
+/** Sanitize a replacement worksheet tab name for Excel's strict naming rules. */
+function sanitizeSheetName(name: string, usedLower: Set<string>): string {
+  const cleaned = name
+    .replace(/[[\]]/g, '')
+    .replace(/[:\\/?*]/g, '_')
+    .replace(/^'+|'+$/g, '')
+    .trim();
+  const base = (cleaned || 'Sheet').slice(0, MAX_XLSX_SHEET_NAME);
+  if (!usedLower.has(base.toLowerCase())) {
+    usedLower.add(base.toLowerCase());
+    return base;
+  }
+  for (let n = 2; ; n++) {
+    const suffix = ` (${n})`;
+    const candidate = `${base.slice(0, MAX_XLSX_SHEET_NAME - suffix.length)}${suffix}`;
+    if (!usedLower.has(candidate.toLowerCase())) {
+      usedLower.add(candidate.toLowerCase());
+      return candidate;
+    }
+  }
+}
+
+/**
+ * Distribute span replacements across individual XML runs so untouched runs
+ * keep their original XML and formatting (bold, italic, color, font).
+ */
+function rewriteRunsWithInsertions(
+  runs: readonly TextRunSpan[],
+  replacement: SegmentReplacement,
+  expectedLength: number,
+): string[] | null {
+  const insertions = replacement.insertions;
+  if (!insertions || insertions.length === 0) return null;
+  if (insertions.some((ins) => typeof ins.sourceEnd !== 'number')) return null;
+  // If `_xHHHH_` decoding changed run length vs segment value, fall back to whole-value splice.
+  if (runs.reduce((sum, run) => sum + run.text.length, 0) !== expectedLength) return null;
+
+  const sorted = [...insertions].sort((a, b) => a.sourceStart - b.sourceStart);
+  const out: string[] = [];
+  let offset = 0;
+
+  for (const run of runs) {
+    const runStart = offset;
+    const runEnd = offset + run.text.length;
+    offset = runEnd;
+
+    let piece = '';
+    let cursor = runStart;
+    for (const ins of sorted) {
+      const srcStart = ins.sourceStart;
+      const srcEnd = ins.sourceEnd!;
+      if (srcEnd <= runStart) continue;
+      if (srcStart >= runEnd) break;
+
+      if (srcStart > cursor) {
+        piece += run.text.slice(cursor - runStart, srcStart - runStart);
+      }
+      // Emit the replacement text in the run where the replaced span starts.
+      if (srcStart >= runStart && srcStart < runEnd) {
+        piece += ins.replacement;
+      }
+      cursor = Math.max(cursor, Math.min(runEnd, srcEnd));
+    }
+    if (cursor < runEnd) {
+      piece += run.text.slice(cursor - runStart);
+    }
+    out.push(piece);
+  }
+  return out;
+}
+
 function buildRebuilder(
   sourceFormat: OfficeFormat,
   entryNames: readonly string[],
@@ -143,20 +217,61 @@ function buildRebuilder(
       else splicesByPart.set(part, [splice]);
     };
 
+    const replacedSheetIndices = new Set(
+      replacements
+        .filter((r) => bindings[r.segmentIndex]?.kind === 'xlsx-sheet-name')
+        .map((r) => r.segmentIndex),
+    );
+    const usedSheetNames = new Set<string>();
+    for (let i = 0; i < bindings.length; i++) {
+      if (bindings[i]?.kind === 'xlsx-sheet-name' && !replacedSheetIndices.has(i)) {
+        usedSheetNames.add(segments[i].value.toLowerCase());
+      }
+    }
+
     for (const replacement of replacements) {
       const binding = bindings[replacement.segmentIndex];
       if (!binding) continue;
       if (binding.kind === 'runs') {
-        const [first, ...rest] = binding.runs;
-        if (!first) continue;
-        addSplice(binding.part, {
-          start: first.openStart,
-          end: first.closeEnd,
-          replacement: `<${binding.tagName} xml:space="preserve">${encodeXmlText(replacement.value)}</${binding.tagName}>`,
-        });
-        for (const extra of rest) {
-          addSplice(binding.part, { start: extra.openEnd, end: extra.closeStart, replacement: '' });
+        const distributed = rewriteRunsWithInsertions(
+          binding.runs,
+          replacement,
+          segments[replacement.segmentIndex]?.value.length ?? -1,
+        );
+        if (distributed) {
+          for (let i = 0; i < binding.runs.length; i++) {
+            const run = binding.runs[i];
+            const nextText = distributed[i];
+            if (nextText === run.text) continue;
+            if (nextText === '') {
+              addSplice(binding.part, { start: run.openEnd, end: run.closeStart, replacement: '' });
+            } else {
+              addSplice(binding.part, {
+                start: run.openStart,
+                end: run.closeEnd,
+                replacement: `<${binding.tagName} xml:space="preserve">${encodeXmlText(nextText)}</${binding.tagName}>`,
+              });
+            }
+          }
+        } else {
+          const [first, ...rest] = binding.runs;
+          if (!first) continue;
+          addSplice(binding.part, {
+            start: first.openStart,
+            end: first.closeEnd,
+            replacement: `<${binding.tagName} xml:space="preserve">${encodeXmlText(replacement.value)}</${binding.tagName}>`,
+          });
+          for (const extra of rest) {
+            addSplice(binding.part, { start: extra.openEnd, end: extra.closeStart, replacement: '' });
+          }
         }
+      } else if (binding.kind === 'xlsx-sheet-name') {
+        const safeName = sanitizeSheetName(replacement.value, usedSheetNames);
+        const updatedTag = binding.rawTag.replace(
+          /(\bname\s*=\s*)(?:"[^"]*"|'[^']*')/,
+          `$1"${escapeXmlAttr(safeName)}"`,
+        );
+        addSplice(binding.part, { start: binding.tagStart, end: binding.tagEnd, replacement: updatedTag });
       } else {
         const attrs = binding.keptAttrs ? `${binding.keptAttrs} ` : '';
         addSplice(binding.part, {
@@ -330,8 +445,14 @@ export async function prepareXlsxRewrite(bytes: Uint8Array): Promise<OfficeRewri
     }
   }
 
-  // Check workbook for hidden sheets, defined names, or external references.
+  // Check workbook for hidden sheets, defined names, or external references,
+  // and collect visible worksheet tab names so they are reviewed too.
   const workbookXml = decoder.decode(zip.entries.get('xl/workbook.xml')!);
+  const xmlParts = new Map<string, string>([['xl/workbook.xml', workbookXml]]);
+  const segments: Segment[] = [];
+  const bindings: RewriteBinding[] = [];
+  let totalChars = 0;
+  let record = 0;
   let unsafeWorkbook = false;
   forEachXmlToken(workbookXml, (token) => {
     if (unsafeWorkbook || token.kind === 'text') return;
@@ -343,16 +464,31 @@ export async function prepareXlsxRewrite(bytes: Uint8Array): Promise<OfficeRewri
     if ((token.kind === 'open' || token.kind === 'self') && name === 'sheet') {
       if (token.attrs.state === 'hidden' || token.attrs.state === 'veryHidden') {
         unsafeWorkbook = true;
+        return;
+      }
+      const tabName = decodeXlsxEscapes(token.attrs.name ?? '');
+      if (tabName.trim() !== '') {
+        totalChars += tabName.length;
+        segments.push({
+          index: segments.length,
+          record: record++,
+          role: 'value',
+          valueKind: 'string',
+          value: tabName,
+          start: token.start,
+          end: token.end,
+        });
+        bindings.push({
+          kind: 'xlsx-sheet-name',
+          part: 'xl/workbook.xml',
+          tagStart: token.start,
+          tagEnd: token.end,
+          rawTag: workbookXml.slice(token.start, token.end),
+        });
       }
     }
   });
   if (unsafeWorkbook) return { ok: false, reason: 'fallback-text' };
-
-  const xmlParts = new Map<string, string>();
-  const segments: Segment[] = [];
-  const bindings: RewriteBinding[] = [];
-  let totalChars = 0;
-  let record = 0;
 
   // 1. Shared strings table (`xl/sharedStrings.xml`).
   if (zip.entries.has('xl/sharedStrings.xml')) {

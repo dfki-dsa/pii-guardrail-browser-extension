@@ -42,9 +42,16 @@ describe('prepareDocxRewrite (Phase 2b)', () => {
     if (!prepared.ok) return;
     expect(prepared.plan.segments.map((s) => s.value)).toEqual(['Client: Jane Doe']);
 
-    const rewritten = prepared.plan.rebuild([{ segmentIndex: 0, value: 'Client: [PERSON_1]' }]);
+    const rewritten = prepared.plan.rebuild([
+      {
+        segmentIndex: 0,
+        value: 'Client: [PERSON_1]',
+        insertions: [{ sourceStart: 8, sourceEnd: 16, outStart: 8, outEnd: 18, replacement: '[PERSON_1]' }],
+      },
+    ]);
 
-    // Verify rewritten package is a valid DOCX with zero leaked PII or metadata.
+    // Verify rewritten package is a valid DOCX with zero leaked PII or metadata,
+    // and that the bold label run kept its formatting without absorbing the rest of the line.
     const extracted = await extractDocx(rewritten);
     expect(extracted.ok && extracted.text).toBe('# Client: [PERSON_1]\n');
 
@@ -53,7 +60,8 @@ describe('prepareDocxRewrite (Phase 2b)', () => {
     if (!raw.ok) return;
     const decoder = new TextDecoder();
     const docXml = decoder.decode(raw.entries.get('word/document.xml'));
-    expect(docXml).toContain('<w:b/>');
+    expect(docXml).toContain('<w:r><w:rPr><w:b/></w:rPr><w:t>Client: </w:t></w:r>');
+    expect(docXml).toContain('<w:t xml:space="preserve">[PERSON_1]</w:t>');
     expect(docXml).not.toContain('Jane');
     expect(decoder.decode(raw.entries.get('docProps/core.xml'))).not.toContain('Jane Doe');
     expect(decoder.decode(raw.entries.get('docProps/app.xml'))).not.toContain('Secret Corp');
@@ -94,11 +102,11 @@ describe('prepareDocxRewrite (Phase 2b)', () => {
 });
 
 describe('prepareXlsxRewrite (Phase 2b)', () => {
-  test('rewrites shared strings, inline strings, and numeric cells in place while stripping metadata', async () => {
+  test('rewrites worksheet names, shared strings, inline strings, and numeric cells in place while stripping metadata', async () => {
     const xlsx = xlsxBytes(
       [
         {
-          name: 'Contacts',
+          name: 'Jane Doe',
           rows:
             '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="inlineStr"><is><t>jane@example.com</t></is></c><c r="C1" s="2"><v>4930123456</v></c></row>',
         },
@@ -110,12 +118,13 @@ describe('prepareXlsxRewrite (Phase 2b)', () => {
     const prepared = await prepareXlsxRewrite(xlsx);
     expect(prepared.ok).toBe(true);
     if (!prepared.ok) return;
-    expect(prepared.plan.segments.map((s) => s.value)).toEqual(['Jane Doe', 'jane@example.com', '4930123456']);
+    expect(prepared.plan.segments.map((s) => s.value)).toEqual(['Jane Doe', 'Jane Doe', 'jane@example.com', '4930123456']);
 
     const rewritten = prepared.plan.rebuild([
       { segmentIndex: 0, value: '[PERSON_1]' },
-      { segmentIndex: 1, value: '[EMAIL_1]' },
-      { segmentIndex: 2, value: '[PHONE_1]' },
+      { segmentIndex: 1, value: '[PERSON_1]' },
+      { segmentIndex: 2, value: '[EMAIL_1]' },
+      { segmentIndex: 3, value: '[PHONE_1]' },
     ]);
 
     const extracted = await extractXlsx(rewritten);
@@ -126,6 +135,9 @@ describe('prepareXlsxRewrite (Phase 2b)', () => {
     if (!raw.ok) return;
     const decoder = new TextDecoder();
     expect(decoder.decode(raw.entries.get('docProps/core.xml'))).not.toContain('Alice');
+    const wbXml = decoder.decode(raw.entries.get('xl/workbook.xml'));
+    expect(wbXml).toContain('name="PERSON_1"');
+    expect(wbXml).not.toContain('Jane Doe');
     const sheetXml = decoder.decode(raw.entries.get('xl/worksheets/sheet1.xml'));
     expect(sheetXml).toContain('s="2"');
     expect(sheetXml).not.toContain('4930123456');

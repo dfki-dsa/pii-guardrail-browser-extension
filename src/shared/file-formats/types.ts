@@ -72,6 +72,8 @@ export interface ParsedDocument {
 export interface ReplacementInsertion {
   /** Start of the replaced span in the segment's original value. */
   sourceStart: number;
+  /** End of the replaced span in the segment's original value. */
+  sourceEnd?: number;
   /** Range of the replacement in the segment's new value. */
   outStart: number;
   outEnd: number;
