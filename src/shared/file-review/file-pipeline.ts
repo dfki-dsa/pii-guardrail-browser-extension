@@ -6,9 +6,12 @@ import {
   extractDocx,
   extractXlsx,
   parseDocument,
+  prepareDocxRewrite,
+  prepareXlsxRewrite,
   rebuildDocument,
   sanitizeDocument,
   sanitizeFilenamePart,
+  sanitizeOfficePlan,
   scanSegmentsFor,
   splitFilename,
   verifyEquivalence,
@@ -17,6 +20,7 @@ import {
   type DetectPiiFn,
   type FileFormat,
   type OfficeFormat,
+  type OfficeRewritePlan,
   type ParsedDocument,
   type Segment,
   type SegmentReplacement,
@@ -50,6 +54,8 @@ export interface PreparedFile {
   filenameSegmentIndex: number | null;
   /** Set when an Office or PDF document was converted to this text; `name` is then the output name. */
   convertedFrom?: { sourceFormat: ConvertedSourceFormat; sourceName: string };
+  /** Set when an allowlisted Office document is being rewritten in place (Phase 2b). */
+  officeRewrite?: OfficeRewritePlan;
 }
 
 export type PrepareResult =
@@ -108,16 +114,49 @@ export function prepareFileFromBytes(file: FileLike, bytes: Uint8Array): Prepare
   };
 }
 
+const OFFICE_MIME: Record<OfficeFormat, string> = {
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+};
+
 /**
- * Convert an Office package to text and prepare that text as the file to
- * review. The output is named after the original with the text extension,
- * and nothing of the package itself is kept.
+ * Prepare an Office package for review. Allowlisted packages are rewritten in
+ * place (keeping layout and stripping metadata — Phase 2b); packages with any
+ * non-allowlisted part or construct fall back to Phase 2a converted-text export.
  */
 export async function prepareOfficeFromBytes(
   file: FileLike,
   officeFormat: OfficeFormat,
   bytes: Uint8Array,
 ): Promise<PrepareResult> {
+  const rewritten = await (officeFormat === 'docx' ? prepareDocxRewrite(bytes) : prepareXlsxRewrite(bytes));
+  if (rewritten.ok) {
+    const doc: ParsedDocument = {
+      format: 'txt',
+      source: '',
+      segments: rewritten.plan.segments,
+      fallbackPlainText: false,
+    };
+    const { segments, filenameSegmentIndex } = scanSegmentsFor(doc, file.name);
+    return {
+      kind: 'ready',
+      file: {
+        name: file.name,
+        mimeType: file.type || OFFICE_MIME[officeFormat],
+        lastModified: file.lastModified,
+        format: 'txt',
+        decoded: { kind: 'text', text: '', encoding: 'utf-8', bom: new Uint8Array(0) },
+        doc,
+        segments,
+        filenameSegmentIndex,
+        officeRewrite: rewritten.plan,
+      },
+    };
+  }
+  if (rewritten.reason !== 'fallback-text') {
+    return { kind: 'unsupported', reason: rewritten.reason };
+  }
+
   const extracted = await (officeFormat === 'docx' ? extractDocx(bytes) : extractXlsx(bytes));
   if (!extracted.ok) return { kind: 'unsupported', reason: extracted.reason };
 
@@ -310,6 +349,28 @@ export function sanitizePreparedFile(
 ): SanitizedFile {
   const vault = context.vault ? cloneVault(context.vault) : undefined;
   const entityMap = new EntityMap(context.entityMap?.toStored());
+
+  if (prepared.officeRewrite) {
+    const result = sanitizeOfficePlan(prepared.officeRewrite, prepared.segments, approvedSpans, {
+      filename: prepared.name,
+      entityMap,
+      ...(vault ? { vault: { data: vault, defaultMode: context.defaultMode } } : {}),
+    });
+    if (!result.ok) return result;
+    return {
+      ok: true,
+      text: '',
+      bytes: result.bytes,
+      filename: result.filename ?? prepared.name,
+      ...(vault ? { vault } : {}),
+      entityMap: result.entityMap,
+      recordsCreated: result.recordsCreated,
+      typeChanged: [],
+      formulaGuarded: [],
+      replacedCount: result.replacedCount,
+      tokens: result.tokens,
+    };
+  }
 
   const result = sanitizeDocument(prepared.doc, prepared.segments, approvedSpans, {
     filename: prepared.name,

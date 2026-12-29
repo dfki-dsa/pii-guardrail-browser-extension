@@ -324,10 +324,13 @@ export class FileGuardFlow {
         continue;
       }
 
-      // A converted Office document is always reviewed, even with nothing
+      // A converted Office/PDF document is always reviewed, even with nothing
       // found: the user has to see that the text, not the document, goes up.
       if (scanned.spans.length === 0 && !prepared.convertedFrom) {
-        outcome.upload.push({ order, file });
+        const cleanFile = prepared.officeRewrite
+          ? toOutputFile(prepared, { bytes: prepared.officeRewrite.rebuild([]), filename: prepared.name })
+          : file;
+        outcome.upload.push({ order, file: cleanFile });
         // "Nothing found" means less when Local AI did not take part in every
         // window of the scan; the final notice has to be able to say so.
         (scanned.nerParticipated ? outcome.cleanFull : outcome.cleanPatternOnly).push(prepared.name);
@@ -341,6 +344,7 @@ export class FileGuardFlow {
           fallbackPlainText: prepared.doc.fallbackPlainText,
           ...(prepared.doc.fallbackReason ? { fallbackReason: prepared.doc.fallbackReason } : {}),
           ...(prepared.convertedFrom ? { convertedFrom: prepared.convertedFrom } : {}),
+          ...(prepared.officeRewrite ? { rewrittenInPlace: prepared.officeRewrite.sourceFormat } : {}),
           nerParticipated: scanned.nerParticipated,
           segments: prepared.segments,
           spans: scanned.spans,
@@ -379,9 +383,10 @@ export class FileGuardFlow {
         outcome.notUploaded.push(prepared.name);
         continue;
       }
-      // Nothing selected in a converted document still sends the converted
-      // text, never the original package, unless that was the choice made.
-      if (decision.action === 'upload-original' || (decision.spans.length === 0 && !prepared.convertedFrom)) {
+      // Nothing selected in a converted or in-place rewritten Office document
+      // still sends the rebuilt copy (with metadata stripped), never the original,
+      // unless the user explicitly chose "Upload original".
+      if (decision.action === 'upload-original' || (decision.spans.length === 0 && !prepared.convertedFrom && !prepared.officeRewrite)) {
         outcome.upload.push({ order, file });
         outcome.unreviewed.push(file.name);
         continue;

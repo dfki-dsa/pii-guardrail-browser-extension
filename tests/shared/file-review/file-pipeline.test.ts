@@ -74,13 +74,32 @@ describe('prepareOfficeFromBytes', () => {
   const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
   const descriptor = (name: string, data: Uint8Array) => ({ name, type: DOCX, size: data.length, lastModified: 1234 });
 
-  test('a .docx becomes a Markdown file named after it, scanned and sanitized like any text file', async () => {
-    const data = packageBytes({
+  test('an allowlisted .docx is rewritten in place (keeping .docx), while one with media falls back to .md', async () => {
+    const simple = packageBytes({
       'word/document.xml': wordDocument('<w:p><w:r><w:t>Call </w:t></w:r><w:r><w:t>Jane Doe</w:t></w:r></w:p>'),
     });
 
-    const result = await prepareOfficeFromBytes(descriptor('Jane_Doe_report.docx', data), 'docx', data);
+    const inPlace = await prepareOfficeFromBytes(descriptor('Jane_Doe_report.docx', simple), 'docx', simple);
+    if (inPlace.kind !== 'ready') throw new Error(`expected a readable file, got ${inPlace.kind}`);
+    expect(inPlace.file.name).toBe('Jane_Doe_report.docx');
+    expect(inPlace.file.officeRewrite?.sourceFormat).toBe('docx');
+    expect(inPlace.file.convertedFrom).toBeUndefined();
 
+    const sanitizedInPlace = sanitizePreparedFile(inPlace.file, spans(inPlace.file, 'Jane Doe'), {
+      defaultMode: 'placeholder',
+    });
+    if (!sanitizedInPlace.ok) throw new Error(sanitizedInPlace.reason);
+    expect(sanitizedInPlace.filename).toBe('[PERSON_1]_report.docx');
+    const outputInPlace = toOutputFile(inPlace.file, sanitizedInPlace);
+    expect(outputInPlace.name).toBe('[PERSON_1]_report.docx');
+    expect(outputInPlace.type).toBe(DOCX);
+
+    const withMedia = packageBytes({
+      'word/document.xml': wordDocument('<w:p><w:r><w:t>Call </w:t></w:r><w:r><w:t>Jane Doe</w:t></w:r></w:p>'),
+      'word/media/image1.png': 'PNG',
+    });
+
+    const result = await prepareOfficeFromBytes(descriptor('Jane_Doe_report.docx', withMedia), 'docx', withMedia);
     if (result.kind !== 'ready') throw new Error(`expected a readable file, got ${result.kind}`);
     const file = result.file;
     expect(file.name).toBe('Jane_Doe_report.md');
@@ -100,8 +119,8 @@ describe('prepareOfficeFromBytes', () => {
     expect(output.type).toBe('text/markdown');
   });
 
-  test('a one-sheet .xlsx becomes a CSV file whose cells are scanned one by one', async () => {
-    const data = xlsxBytes([
+  test('an allowlisted .xlsx is rewritten in place, while one with a formula falls back to CSV', async () => {
+    const simple = xlsxBytes([
       {
         name: 'People',
         rows:
@@ -110,18 +129,31 @@ describe('prepareOfficeFromBytes', () => {
       },
     ]);
 
-    const result = await prepareOfficeFromBytes({ ...descriptor('people.xlsx', data), type: '' }, 'xlsx', data);
+    const inPlace = await prepareOfficeFromBytes({ ...descriptor('people.xlsx', simple), type: '' }, 'xlsx', simple);
+    if (inPlace.kind !== 'ready') throw new Error(`expected a readable file, got ${inPlace.kind}`);
+    expect(inPlace.file.name).toBe('people.xlsx');
+    expect(inPlace.file.officeRewrite?.sourceFormat).toBe('xlsx');
+    expect(inPlace.file.segments.map((segment) => segment.value)).toEqual(['People', 'name', 'email', 'Jane Doe', 'jane@example.com', 'people']);
 
+    const withFormula = xlsxBytes([
+      {
+        name: 'People',
+        rows:
+          '<row><c r="A1" t="inlineStr"><is><t>name</t></is></c><c r="B1" t="inlineStr"><is><t>email</t></is></c></row>' +
+          '<row><c r="A2" t="inlineStr"><is><t>Jane Doe</t></is></c><c r="B2" t="inlineStr"><is><t>jane@example.com</t></is></c><c r="C2"><f>1+1</f><v>2</v></c></row>',
+      },
+    ]);
+
+    const result = await prepareOfficeFromBytes({ ...descriptor('people.xlsx', withFormula), type: '' }, 'xlsx', withFormula);
     if (result.kind !== 'ready') throw new Error(`expected a readable file, got ${result.kind}`);
     expect(result.file.name).toBe('people.csv');
     expect(result.file.format).toBe('csv');
     expect(result.file.mimeType).toBe('text/csv');
-    expect(result.file.decoded.text).toBe('name,email\nJane Doe,jane@example.com\n');
+    expect(result.file.decoded.text).toBe('name,email,\nJane Doe,jane@example.com,2\n');
     expect(result.file.doc.fallbackPlainText).toBe(false);
-    expect(result.file.segments.map((segment) => segment.value)).toEqual(['name', 'email', 'Jane Doe', 'jane@example.com', 'people']);
 
     const sanitized = sanitizePreparedFile(result.file, spans(result.file, 'Jane Doe'), { defaultMode: 'placeholder' });
-    expect(sanitized.ok && sanitized.text).toBe('name,email\n[PERSON_1],jane@example.com\n');
+    expect(sanitized.ok && sanitized.text).toBe('name,email,\n[PERSON_1],jane@example.com,2\n');
   });
 
   test('what cannot be converted is reported with a reason that has words', async () => {
