@@ -1331,6 +1331,33 @@ describe('FileGuardFlow', () => {
       expect(raw).not.toContain('Author');
     });
 
+    test('an allowlisted .docx with all spans deselected still strips docProps metadata on confirm', async () => {
+      const h = harness();
+      const original = makeFile(
+        'letter.docx',
+        packageBytes({
+          'docProps/core.xml': '<cp:coreProperties><dc:creator>Author</dc:creator></cp:coreProperties>',
+          'word/document.xml': wordDocument(`<w:p><w:r><w:t>Call </w:t></w:r><w:r><w:t>${SENTINEL}</w:t></w:r></w:p>`),
+        }),
+        DOCX,
+      );
+
+      const done = h.hold([original]);
+      await until(() => shadowOf(REVIEW) !== null, 'the review');
+      const box = shadowOf(REVIEW)!.querySelector('input[type="checkbox"]') as HTMLInputElement;
+      box.checked = false;
+      box.dispatchEvent(new Event('change', { bubbles: true }));
+      await click(REVIEW, 'pg-file-confirm-btn');
+      await done;
+
+      expect(h.reinject).toHaveBeenCalledTimes(1);
+      const [, files] = h.reinject.mock.calls[0];
+      expect(files[0]).not.toBe(original);
+      expect(files[0].name).toBe('letter.docx');
+      const raw = await readText(files[0]);
+      expect(raw).not.toContain('Author');
+    });
+
     test('with personal data: the page receives the sanitized .md, never the .docx', async () => {
       const h = harness();
       const original = docx('report.docx', `<w:p><w:r><w:t>Call </w:t></w:r><w:r><w:t>${SENTINEL}</w:t></w:r></w:p>`);

@@ -383,9 +383,10 @@ export class FileGuardFlow {
         outcome.notUploaded.push(prepared.name);
         continue;
       }
-      // Nothing selected in a converted document still sends the converted
-      // text, never the original package, unless that was the choice made.
-      if (decision.action === 'upload-original' || (decision.spans.length === 0 && !prepared.convertedFrom)) {
+      // Nothing selected in a converted or in-place rewritten Office document
+      // still sends the rebuilt copy (with metadata stripped), never the original,
+      // unless the user explicitly chose "Upload original".
+      if (decision.action === 'upload-original' || (decision.spans.length === 0 && !prepared.convertedFrom && !prepared.officeRewrite)) {
         outcome.upload.push({ order, file });
         outcome.unreviewed.push(file.name);
         continue;
