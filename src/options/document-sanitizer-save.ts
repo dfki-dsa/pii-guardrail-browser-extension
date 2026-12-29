@@ -81,9 +81,9 @@ export function createSanitizerSaver(deps: SanitizerSaveDeps): SanitizerSaver {
     const token = reviewToken;
     // A second click while the first is still being saved.
     if (destroyed || savingToken === token) return;
-    // A converted Office document is worth saving with nothing replaced: the
-    // text file is the deliverable. Then there is nothing for the vault to do.
-    if (spans.length === 0 && !prepared.convertedFrom) {
+    // A converted document or in-place Office rewrite is worth saving with
+    // nothing replaced (the converted text or metadata-stripped copy is the deliverable).
+    if (spans.length === 0 && !prepared.convertedFrom && !prepared.officeRewrite) {
       deps.say('Nothing was selected, so there is nothing to replace.');
       return;
     }

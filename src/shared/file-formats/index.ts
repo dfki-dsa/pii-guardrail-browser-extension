@@ -38,8 +38,145 @@ export {
 } from './csv-codec';
 export { parseJson, rebuildJson, verifyJsonEquivalence } from './json-codec';
 export * from './zip-reader';
+export * from './zip-writer';
 export { extractDocx, type OfficeExtractResult } from './docx-extract';
 export { extractXlsx, MAX_XLSX_COLS, MAX_XLSX_ROWS } from './xlsx-extract';
+import {
+  prepareDocxRewrite,
+  prepareXlsxRewrite,
+  type OfficeRewritePlan,
+  type OfficeRewritePrepareResult,
+} from './office-rewrite';
+
+export {
+  prepareDocxRewrite,
+  prepareXlsxRewrite,
+  type OfficeRewritePlan,
+  type OfficeRewritePrepareResult,
+};
+
+export type OfficeSanitizeResult =
+  | {
+      ok: true;
+      bytes: Uint8Array;
+      filename?: string;
+      entityMap: EntityMap;
+      recordsTouched: IdentityRecord[];
+      recordsCreated: IdentityRecord[];
+      replacedCount: number;
+      tokens: string[];
+    }
+  | { ok: false; reason: string };
+
+function computeSegmentReplacements(
+  segments: readonly Segment[],
+  approvedSpans: readonly SegmentSpan[],
+  options: SanitizeOptions,
+  forcePlaceholder: boolean,
+): {
+  entityMap: EntityMap;
+  recordsTouched: IdentityRecord[];
+  recordsCreated: IdentityRecord[];
+  documentReplacements: SegmentReplacement[];
+  filenameReplacement?: SegmentReplacement;
+  replacedCount: number;
+  tokens: string[];
+} {
+  const entityMap = options.entityMap ?? new EntityMap();
+  const cache: VaultLookupCache = new Map();
+  const recordsTouched: IdentityRecord[] = [];
+  const recordsCreated: IdentityRecord[] = [];
+
+  const spansBySegment = new Map<number, CharIndexSpan[]>();
+  for (const span of approvedSpans) {
+    if (!segments[span.segmentIndex]) continue;
+    const charSpan: CharIndexSpan = {
+      startChar: span.startChar,
+      endChar: span.endChar,
+      text: span.text,
+      entity_type: span.entity_type,
+      score: span.score,
+      source: span.source,
+      ...(forcePlaceholder ? { forcePlaceholder: true } : {}),
+    };
+    const list = spansBySegment.get(span.segmentIndex);
+    if (list) list.push(charSpan);
+    else spansBySegment.set(span.segmentIndex, [charSpan]);
+  }
+
+  const documentReplacements: SegmentReplacement[] = [];
+  let filenameReplacement: SegmentReplacement | undefined;
+  let replacedCount = 0;
+  const tokens = new Set<string>();
+
+  for (const [segmentIndex, spans] of spansBySegment) {
+    const segment = segments[segmentIndex];
+    let result;
+    if (options.vault) {
+      const vaultResult = anonymizeWithVaultByCharIndex(
+        segment.value,
+        spans,
+        options.vault.data,
+        options.vault.defaultMode,
+        entityMap,
+        cache,
+      );
+      recordsTouched.push(...vaultResult.recordsTouched);
+      recordsCreated.push(...vaultResult.recordsCreated);
+      result = vaultResult;
+    } else {
+      result = anonymizeByCharIndex(segment.value, spans, entityMap);
+    }
+    replacedCount += result.replacements.length;
+    for (const entry of result.replacements) tokens.add(entry.replacement);
+
+    const replacement: SegmentReplacement = {
+      segmentIndex: segment.index,
+      value: result.text,
+      insertions: result.replacements.map((entry) => ({
+        sourceStart: entry.startChar,
+        outStart: entry.outStart,
+        outEnd: entry.outEnd,
+        replacement: entry.replacement,
+      })),
+    };
+    if (segment.role === 'filename') filenameReplacement = replacement;
+    else documentReplacements.push(replacement);
+  }
+
+  return {
+    entityMap,
+    recordsTouched,
+    recordsCreated,
+    documentReplacements,
+    filenameReplacement,
+    replacedCount,
+    tokens: [...tokens],
+  };
+}
+
+/** Rewrite an allowlisted Office document in place and strip its metadata. */
+export function sanitizeOfficePlan(
+  plan: OfficeRewritePlan,
+  segments: readonly Segment[],
+  approvedSpans: readonly SegmentSpan[],
+  options: SanitizeOptions = {},
+): OfficeSanitizeResult {
+  const computed = computeSegmentReplacements(segments, approvedSpans, options, false);
+  const bytes = plan.rebuild(computed.documentReplacements);
+  return {
+    ok: true,
+    bytes,
+    ...(options.filename !== undefined
+      ? { filename: rebuildFilename(options.filename, computed.filenameReplacement) }
+      : {}),
+    entityMap: computed.entityMap,
+    recordsTouched: computed.recordsTouched,
+    recordsCreated: computed.recordsCreated,
+    replacedCount: computed.replacedCount,
+    tokens: computed.tokens,
+  };
+}
 
 /** Parse decoded text into segments by format. Never throws on malformed input. */
 export function parseDocument(format: FileFormat, source: string): ParsedDocument {
@@ -176,84 +313,23 @@ export function sanitizeDocument(
     return { ok: false, reason: 'The file could not be reproduced exactly, so it was not rewritten.' };
   }
 
-  const entityMap = options.entityMap ?? new EntityMap();
-  const cache: VaultLookupCache = new Map();
-  const recordsTouched: IdentityRecord[] = [];
-  const recordsCreated: IdentityRecord[] = [];
-
-  const spansBySegment = new Map<number, CharIndexSpan[]>();
-  for (const span of approvedSpans) {
-    if (!segments[span.segmentIndex]) continue;
-    const charSpan: CharIndexSpan = {
-      startChar: span.startChar,
-      endChar: span.endChar,
-      text: span.text,
-      entity_type: span.entity_type,
-      score: span.score,
-      source: span.source,
-      ...(doc.fallbackPlainText ? { forcePlaceholder: true } : {}),
-    };
-    const list = spansBySegment.get(span.segmentIndex);
-    if (list) list.push(charSpan);
-    else spansBySegment.set(span.segmentIndex, [charSpan]);
-  }
-
-  const documentReplacements: SegmentReplacement[] = [];
-  let filenameReplacement: SegmentReplacement | undefined;
-  let replacedCount = 0;
-  const tokens = new Set<string>();
-
-  for (const [segmentIndex, spans] of spansBySegment) {
-    const segment = segments[segmentIndex];
-    let result;
-    if (options.vault) {
-      const vaultResult = anonymizeWithVaultByCharIndex(
-        segment.value,
-        spans,
-        options.vault.data,
-        options.vault.defaultMode,
-        entityMap,
-        cache,
-      );
-      recordsTouched.push(...vaultResult.recordsTouched);
-      recordsCreated.push(...vaultResult.recordsCreated);
-      result = vaultResult;
-    } else {
-      result = anonymizeByCharIndex(segment.value, spans, entityMap);
-    }
-    replacedCount += result.replacements.length;
-    for (const entry of result.replacements) tokens.add(entry.replacement);
-
-    const replacement: SegmentReplacement = {
-      segmentIndex: segment.index,
-      value: result.text,
-      insertions: result.replacements.map((entry) => ({
-        sourceStart: entry.startChar,
-        outStart: entry.outStart,
-        outEnd: entry.outEnd,
-        replacement: entry.replacement,
-      })),
-    };
-    if (segment.role === 'filename') filenameReplacement = replacement;
-    else documentReplacements.push(replacement);
-  }
-
-  const rebuilt = rebuildDocument(doc, documentReplacements);
-  const equivalence = verifyEquivalence(doc, rebuilt.text, documentReplacements);
+  const computed = computeSegmentReplacements(segments, approvedSpans, options, doc.fallbackPlainText);
+  const rebuilt = rebuildDocument(doc, computed.documentReplacements);
+  const equivalence = verifyEquivalence(doc, rebuilt.text, computed.documentReplacements);
   if (!equivalence.ok) return { ok: false, reason: equivalence.reason };
 
   return {
     ok: true,
     text: rebuilt.text,
     ...(options.filename !== undefined
-      ? { filename: rebuildFilename(options.filename, filenameReplacement) }
+      ? { filename: rebuildFilename(options.filename, computed.filenameReplacement) }
       : {}),
-    entityMap,
-    recordsTouched,
-    recordsCreated,
+    entityMap: computed.entityMap,
+    recordsTouched: computed.recordsTouched,
+    recordsCreated: computed.recordsCreated,
     typeChanged: rebuilt.typeChanged,
     formulaGuarded: rebuilt.formulaGuarded,
-    replacedCount,
-    tokens: [...tokens],
+    replacedCount: computed.replacedCount,
+    tokens: computed.tokens,
   };
 }

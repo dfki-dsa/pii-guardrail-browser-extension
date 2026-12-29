@@ -187,11 +187,12 @@ test('attached file input: the page receives the sanitized file exactly once and
   });
 });
 
-test('a Word document: the page receives the converted Markdown with the sentinel replaced, and never the .docx', async () => {
+test('a Word document with media: the page receives the converted Markdown with the sentinel replaced, and never the .docx', async () => {
   const html = fixture('<input id="upload" type="file" multiple>', 'window.__showNames = true;');
-  // A real, deflated package, so the extension's own DecompressionStream path runs in Chromium.
+  // A real, deflated package with embedded media triggers Phase 2a text export via DecompressionStream.
   const docx = buildZip([
     { name: '[Content_Types].xml', data: '<Types/>', method: 8 },
+    { name: 'word/media/image1.png', data: 'PNG', method: 0 },
     {
       name: 'word/document.xml',
       data: wordDocument(`<w:p><w:r><w:t>Contact: </w:t></w:r><w:r><w:t>${SENTINEL}</w:t></w:r></w:p>`),
@@ -219,6 +220,44 @@ test('a Word document: the page receives the converted Markdown with the sentine
     expect(JSON.stringify(everything)).not.toContain(SENTINEL);
     expect(everything.some((file) => file.name.endsWith('.docx') || file.text.startsWith('PK'))).toBe(false);
     expect(await page.locator('.chip').allTextContents()).toEqual(['report.md']);
+  });
+});
+
+test('an allowlisted Word document: rewritten in place as .docx with the sentinel replaced and metadata stripped', async () => {
+  const html = fixture('<input id="upload" type="file" multiple>', 'window.__showNames = true;');
+  const docx = buildZip([
+    { name: '[Content_Types].xml', data: '<Types/>', method: 8 },
+    {
+      name: 'docProps/core.xml',
+      data: '<cp:coreProperties><dc:creator>SecretAuthor</dc:creator></cp:coreProperties>',
+      method: 8,
+    },
+    {
+      name: 'word/document.xml',
+      data: wordDocument(`<w:p><w:r><w:t>Contact: </w:t></w:r><w:r><w:t>${SENTINEL}</w:t></w:r></w:p>`),
+      method: 8,
+    },
+  ]);
+
+  await withFixture(html, async (page) => {
+    await page.setInputFiles('#upload', {
+      name: 'letter.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      buffer: Buffer.from(docx),
+    });
+    await approveReview(page);
+    await expect.poll(async () => (await seen(page)).filter((file) => file.via === 'change').length).toBe(1);
+
+    await page.waitForTimeout(3500);
+    const everything = await seen(page);
+    const changes = everything.filter((file) => file.via === 'change');
+
+    expect(changes.map((file) => file.name)).toEqual(['letter.docx']);
+    expect(changes[0].text.startsWith('PK')).toBe(true);
+    expect(changes[0].text).toContain('[EMAIL_1]');
+    expect(JSON.stringify(everything)).not.toContain(SENTINEL);
+    expect(JSON.stringify(everything)).not.toContain('SecretAuthor');
+    expect(await page.locator('.chip').allTextContents()).toEqual(['letter.docx']);
   });
 });
 

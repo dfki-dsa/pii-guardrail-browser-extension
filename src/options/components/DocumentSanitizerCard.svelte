@@ -125,7 +125,7 @@
 			say('Restoring needs the identity vault, and cross-session memory is off.', 'error');
 			return;
 		}
-		if (prepared.convertedFrom) {
+		if (prepared.convertedFrom || prepared.officeRewrite) {
 			say('Restore works on sanitized text files (.txt, .md, .csv, .json), not Office or PDF documents.', 'error');
 			return;
 		}
@@ -194,6 +194,7 @@
 				fallbackPlainText: prepared.doc.fallbackPlainText,
 				...(prepared.doc.fallbackReason ? { fallbackReason: prepared.doc.fallbackReason } : {}),
 				...(prepared.convertedFrom ? { convertedFrom: prepared.convertedFrom } : {}),
+				...(prepared.officeRewrite ? { rewrittenInPlace: prepared.officeRewrite.sourceFormat } : {}),
 				nerParticipated: scanned.nerParticipated,
 				segments: prepared.segments,
 				spans: scanned.spans,

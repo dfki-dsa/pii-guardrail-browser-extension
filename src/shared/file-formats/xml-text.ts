@@ -7,14 +7,25 @@
  */
 
 export type XmlToken =
-  | { kind: 'open'; name: string; attrs: Record<string, string> }
-  | { kind: 'self'; name: string; attrs: Record<string, string> }
-  | { kind: 'close'; name: string }
-  | { kind: 'text'; text: string };
+  | { kind: 'open'; name: string; attrs: Record<string, string>; start: number; end: number }
+  | { kind: 'self'; name: string; attrs: Record<string, string>; start: number; end: number }
+  | { kind: 'close'; name: string; start: number; end: number }
+  | { kind: 'text'; text: string; start: number; end: number };
 
 const ENTITY = /&(?:(amp|lt|gt|quot|apos)|#(\d+)|#x([0-9a-fA-F]+));/g;
 const NAMED_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 const ATTRIBUTE = /([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+// XML 1.0 forbids C0 control chars except TAB (0x09), LF (0x0A), CR (0x0D).
+const ILLEGAL_XML_CHARS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g;
+
+/** Escape text for placement inside an XML element body. */
+export function encodeXmlText(text: string): string {
+  return text
+    .replace(ILLEGAL_XML_CHARS, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
 
 /** Decode the predefined entities and numeric references; anything else stays as written. */
 export function decodeXmlEntities(text: string): string {
@@ -61,17 +72,18 @@ export function forEachXmlToken(xml: string, onToken: (token: XmlToken) => void)
   while (i < xml.length) {
     const lt = xml.indexOf('<', i);
     if (lt === -1) {
-      onToken({ kind: 'text', text: decodeXmlEntities(xml.slice(i)) });
+      onToken({ kind: 'text', text: decodeXmlEntities(xml.slice(i)), start: i, end: xml.length });
       break;
     }
-    if (lt > i) onToken({ kind: 'text', text: decodeXmlEntities(xml.slice(i, lt)) });
+    if (lt > i) onToken({ kind: 'text', text: decodeXmlEntities(xml.slice(i, lt)), start: i, end: lt });
 
     if (xml.startsWith('<!--', lt)) {
       i = skipPast(xml, lt + 4, '-->');
     } else if (xml.startsWith('<![CDATA[', lt)) {
       const end = xml.indexOf(']]>', lt + 9);
-      onToken({ kind: 'text', text: xml.slice(lt + 9, end === -1 ? xml.length : end) });
-      i = end === -1 ? xml.length : end + 3;
+      const next = end === -1 ? xml.length : end + 3;
+      onToken({ kind: 'text', text: xml.slice(lt + 9, end === -1 ? xml.length : end), start: lt, end: next });
+      i = next;
     } else if (xml.startsWith('<?', lt)) {
       i = skipPast(xml, lt + 2, '?>');
     } else if (xml.startsWith('<!', lt)) {
@@ -83,9 +95,10 @@ export function forEachXmlToken(xml: string, onToken: (token: XmlToken) => void)
       const gt = findTagEnd(xml, lt + 1);
       if (gt === -1) break;
       const inner = xml.slice(lt + 1, gt).trim();
-      i = gt + 1;
+      const end = gt + 1;
+      i = end;
       if (inner.startsWith('/')) {
-        onToken({ kind: 'close', name: inner.slice(1).trim() });
+        onToken({ kind: 'close', name: inner.slice(1).trim(), start: lt, end });
         continue;
       }
       const self = inner.endsWith('/');
@@ -93,7 +106,7 @@ export function forEachXmlToken(xml: string, onToken: (token: XmlToken) => void)
       const space = body.search(/\s/);
       const name = space === -1 ? body : body.slice(0, space);
       const attrs = space === -1 ? {} : parseXmlAttrs(body.slice(space));
-      onToken({ kind: self ? 'self' : 'open', name, attrs });
+      onToken({ kind: self ? 'self' : 'open', name, attrs, start: lt, end });
     }
   }
 }

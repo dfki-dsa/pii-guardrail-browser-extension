@@ -12,7 +12,7 @@
  * `textContent`.
  */
 
-import type { ConvertedSourceFormat } from '../../shared/file-formats/encoding';
+import type { ConvertedSourceFormat, OfficeFormat } from '../../shared/file-formats/encoding';
 import type { FileFormat, Segment, SegmentSpan } from '../../shared/file-formats/types';
 import {
   buildReviewGroups,
@@ -36,6 +36,8 @@ export interface FileReviewModel {
   fallbackReason?: string;
   /** The file is the text an Office or PDF document was converted to; `fileName` is the output name. */
   convertedFrom?: { sourceFormat: ConvertedSourceFormat; sourceName: string };
+  /** The file is an allowlisted Office document being rewritten in place (Phase 2b). */
+  rewrittenInPlace?: OfficeFormat;
   /** Local AI took part in every window of the scan. */
   nerParticipated: boolean;
   segments: readonly Segment[];
@@ -241,13 +243,15 @@ export function mountFileReview(
     }
     fact(
       'Read as',
-      model.convertedFrom
-        ? `${SOURCE_LABEL[model.convertedFrom.sourceFormat]} — converted to ${FORMAT_LABEL[model.format]}; formatting not kept`
-        : model.fallbackPlainText
-          ? `${FORMAT_LABEL[model.format]} — as plain text; structure not guaranteed`
-          : model.format === 'csv' || model.format === 'json'
-            ? `${FORMAT_LABEL[model.format]} — structured`
-            : FORMAT_LABEL[model.format],
+      model.rewrittenInPlace
+        ? `${SOURCE_LABEL[model.rewrittenInPlace]} — rewritten in place (metadata stripped)`
+        : model.convertedFrom
+          ? `${SOURCE_LABEL[model.convertedFrom.sourceFormat]} — converted to ${FORMAT_LABEL[model.format]}; formatting not kept`
+          : model.fallbackPlainText
+            ? `${FORMAT_LABEL[model.format]} — as plain text; structure not guaranteed`
+            : model.format === 'csv' || model.format === 'json'
+              ? `${FORMAT_LABEL[model.format]} — structured`
+              : FORMAT_LABEL[model.format],
     );
     fact(
       'Checked by',
@@ -272,6 +276,9 @@ export function mountFileReview(
       );
     }
 
+    if (model.rewrittenInPlace) {
+      note('Replaced in the document — document metadata is stripped. Formatting and layout are kept.');
+    }
     if (model.convertedFrom) {
       note(
         model.convertedFrom.sourceFormat === 'pdf'
