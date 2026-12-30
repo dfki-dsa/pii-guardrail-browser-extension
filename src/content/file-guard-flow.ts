@@ -510,7 +510,12 @@ export class FileGuardFlow {
       for (const output of cleared) {
         let uploadFile = output.file;
         if (output.entry.prepared.imageOcr) {
-          const redacted = await redactPreparedImage(output.entry.prepared, output.entry.approvedSpans);
+          const redacted = await redactPreparedImage(
+            output.entry.prepared,
+            output.entry.approvedSpans,
+            undefined,
+            output.file.name,
+          );
           if (!redacted.ok) {
             committed.failed.push({ entry: output.entry, reason: redacted.reason });
             continue;

@@ -10,6 +10,7 @@ import {
   boxesForSpans,
   prepareImageFromBytes,
   redactPreparedImage,
+  sanitizePreparedFile,
 } from '../../src/shared/file-review/file-pipeline';
 
 const { stripTesseractRemoteDefaults } = require('../../scripts/strip-tesseract-remote-defaults-loader');
@@ -118,6 +119,19 @@ describe('ocr-engine (Phase 4a)', () => {
       ok: false,
       reason: 'ocr-unavailable',
     });
+
+    // If Tesseract.js fires errorHandler while createWorker stays pending, we still settle cleanly.
+    const hangingLoader: OcrWorkerLoader = {
+      createWorker: (_langs, _oem, opts) =>
+        new Promise(() => {
+          const handler = opts.errorHandler as ((err: unknown) => void) | undefined;
+          setTimeout(() => handler?.(new Error('404 traineddata')), 5);
+        }),
+    };
+    expect(await ocrImageBytes(Uint8Array.from([1, 2, 3]), 'image/png', hangingLoader)).toEqual({
+      ok: false,
+      reason: 'ocr-unavailable',
+    });
   });
 
   test('boxesForSpans and prepareImageFromBytes map approved spans to pixel boxes and fall back on empty OCR', async () => {
@@ -166,11 +180,19 @@ describe('ocr-engine (Phase 4a)', () => {
       expect(ready.file.imageOcr?.words).toEqual(words);
 
       let capturedBoxes: unknown[] = [];
-      const redacted = await redactPreparedImage(ready.file, spans, async (_bytes, _mime, boxes) => {
-        capturedBoxes = [...boxes];
-        return { ok: true, bytes: Uint8Array.from([137, 80, 78, 71]), mimeType: 'image/png' };
-      });
+      const sanitized = sanitizePreparedFile(ready.file, spans, { defaultMode: 'placeholder' });
+      expect(sanitized.ok && sanitized.filename).toBe('[PERSON_1]ipt.png');
+      const redacted = await redactPreparedImage(
+        ready.file,
+        spans,
+        async (_bytes, _mime, boxes) => {
+          capturedBoxes = [...boxes];
+          return { ok: true, bytes: Uint8Array.from([137, 80, 78, 71]), mimeType: 'image/png' };
+        },
+        sanitized.ok ? sanitized.filename : undefined,
+      );
       expect(redacted.ok).toBe(true);
+      if (redacted.ok) expect(redacted.filename).toBe('[PERSON_1]ipt.png');
       expect(capturedBoxes).toEqual([words[1].bbox, words[2].bbox]);
     }
 

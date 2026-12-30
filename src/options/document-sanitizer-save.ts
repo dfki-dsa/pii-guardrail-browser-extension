@@ -97,7 +97,12 @@ export function createSanitizerSaver(deps: SanitizerSaveDeps): SanitizerSaver {
 
     try {
       if (prepared.imageOcr) {
-        const redacted = await redactPreparedImage(prepared, spans);
+        const preview = sanitizePreparedFile(prepared, spans, {
+          defaultMode: settings.defaultReplacementMode,
+          entityMap: sessionMap,
+        });
+        const outputName = preview.ok ? preview.filename : prepared.name;
+        const redacted = await redactPreparedImage(prepared, spans, undefined, outputName);
         if (!current()) return;
         if (!redacted.ok) {
           deps.say(`${prepared.name} could not be redacted: ${redacted.reason}`, 'error');

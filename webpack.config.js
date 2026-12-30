@@ -184,7 +184,7 @@ module.exports = (_env = {}) => {
           {
             from: 'generated/models/ocr',
             to: 'models/ocr',
-            noErrorOnMissing: true,
+            noErrorOnMissing: !requirePreparedModel,
           },
           ...getNerAssetCopyPatterns(__dirname),
         ],

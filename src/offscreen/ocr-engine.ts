@@ -12,6 +12,7 @@ import { MAX_FILE_GUARD_BYTES, MAX_IMAGE_GUARD_BYTES } from '../shared/file-form
 
 /** Covers all 24 EU languages: 22 Latin-script + Greek (`ell`) + Bulgarian (`bul`). */
 export const OCR_LANGUAGES = 'Latin+ell+bul';
+const OCR_STARTUP_TIMEOUT_MS = 15_000;
 
 export interface OcrBox {
   x0: number;
@@ -151,11 +152,45 @@ export async function ocrImageSource(
   loader: OcrWorkerLoader = DEFAULT_LOADER,
 ): Promise<OcrImageResult> {
   let worker: OcrWorkerLike | null = null;
+  let startupSettled = false;
+  let startupTimer: ReturnType<typeof setTimeout> | undefined;
+
   try {
+    // In Tesseract.js 5.x, a missing traineddata or worker error can fire
+    // `errorHandler` while leaving `createWorker()` pending. Race against both
+    // `errorHandler` and a startup timeout so uploads never stall.
+    let rejectStartup: (err: unknown) => void = () => undefined;
+    const startupFailure = new Promise<never>((_resolve, reject) => {
+      rejectStartup = reject;
+    });
+    const startupTimeout = new Promise<never>((_resolve, reject) => {
+      startupTimer = setTimeout(() => reject(new Error('OCR startup timed out')), OCR_STARTUP_TIMEOUT_MS);
+    });
+
+    const createPromise = loader.createWorker(OCR_LANGUAGES, 1, {
+      ...localTesseractOptions(),
+      errorHandler: (err: unknown) => {
+        if (!startupSettled) rejectStartup(err);
+      },
+    });
+    // Prevent unhandled rejection if `createPromise` resolves/rejects after timeout or errorHandler.
+    createPromise.then(
+      (lateWorker) => {
+        if (startupSettled && lateWorker !== worker) {
+          void lateWorker.terminate().catch(() => undefined);
+        }
+      },
+      () => undefined,
+    );
+
     // OEM 1 = LSTM_ONLY (matches `tesseract-core-simd-lstm.wasm.js` + `tessdata_fast`).
-    worker = await loader.createWorker(OCR_LANGUAGES, 1, localTesseractOptions());
+    worker = await Promise.race([createPromise, startupFailure, startupTimeout]);
+    startupSettled = true;
   } catch {
+    startupSettled = true;
     return { ok: false, reason: 'ocr-unavailable' };
+  } finally {
+    if (startupTimer !== undefined) clearTimeout(startupTimer);
   }
 
   try {
@@ -188,6 +223,29 @@ export async function ocrImageBytes(
   if (bytes.length === 0) return { ok: false, reason: 'invalid-image' };
   if (bytes.length > MAX_IMAGE_GUARD_BYTES) return { ok: false, reason: 'oversized' };
   const blob = new Blob([bytes as BlobPart], { type: mimeType || 'image/png' });
+
+  // Normalize EXIF orientation onto a canvas via `createImageBitmap` so rotated
+  // JPEGs OCR upright AND word bounding boxes match `redactImageBytes` 1-to-1.
+  if (typeof createImageBitmap === 'function' && typeof document !== 'undefined') {
+    let bitmap: ImageBitmap | null = null;
+    const canvas = document.createElement('canvas');
+    try {
+      bitmap = await createImageBitmap(blob);
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return { ok: false, reason: 'invalid-image' };
+      ctx.drawImage(bitmap, 0, 0);
+      return await ocrImageSource(canvas, loader);
+    } catch {
+      return { ok: false, reason: 'invalid-image' };
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+      bitmap?.close();
+    }
+  }
+
   return ocrImageSource(blob, loader);
 }
 

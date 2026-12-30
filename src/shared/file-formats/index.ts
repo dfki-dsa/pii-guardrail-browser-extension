@@ -179,6 +179,26 @@ export function sanitizeOfficePlan(
   };
 }
 
+/** Sanitize only filename-segment spans (used for pixel-redacted OCR images). */
+export function sanitizeFilenameSpans(
+  segments: readonly Segment[],
+  filenameSpans: readonly SegmentSpan[],
+  options: SanitizeOptions & { filename: string },
+): {
+  filename: string;
+  entityMap: EntityMap;
+  recordsCreated: IdentityRecord[];
+  tokens: string[];
+} {
+  const computed = computeSegmentReplacements(segments, filenameSpans, options, false);
+  return {
+    filename: rebuildFilename(options.filename, computed.filenameReplacement),
+    entityMap: computed.entityMap,
+    recordsCreated: computed.recordsCreated,
+    tokens: computed.tokens,
+  };
+}
+
 /** Parse decoded text into segments by format. Never throws on malformed input. */
 export function parseDocument(format: FileFormat, source: string): ParsedDocument {
   switch (format) {

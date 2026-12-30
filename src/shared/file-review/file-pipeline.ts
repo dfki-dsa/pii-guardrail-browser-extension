@@ -12,6 +12,7 @@ import {
   rebuildDocument,
   sanitizeDocument,
   sanitizeFilenamePart,
+  sanitizeFilenameSpans,
   sanitizeOfficePlan,
   scanSegmentsFor,
   splitFilename,
@@ -365,6 +366,7 @@ export async function redactPreparedImage(
   prepared: PreparedFile,
   approvedSpans: readonly SegmentSpan[],
   redactImage: ImageRedactFn = createRuntimeImageRedactor(),
+  outputFilename?: string,
 ): Promise<{ ok: true; bytes: Uint8Array; filename: string; mimeType: 'image/png'; replacedCount: number } | { ok: false; reason: string }> {
   if (!prepared.imageOcr) return { ok: false, reason: 'Not an OCR image.' };
   const boxes = boxesForSpans(prepared.imageOcr.words, approvedSpans, prepared.filenameSegmentIndex);
@@ -373,7 +375,7 @@ export async function redactPreparedImage(
   return {
     ok: true,
     bytes: result.bytes,
-    filename: prepared.name,
+    filename: outputFilename ?? prepared.name,
     mimeType: 'image/png',
     replacedCount: approvedSpans.length,
   };
@@ -498,20 +500,30 @@ export function sanitizePreparedFile(
   const entityMap = new EntityMap(context.entityMap?.toStored());
 
   if (prepared.imageOcr) {
-    // Pixel-redacted images paint solid boxes (no placeholder tokens), so
-    // nothing is added to the vault; async canvas redaction runs on confirm.
+    // Pixel-redacted images paint solid boxes over body text (no body tokens
+    // added to the vault), while any approved spans in the filename stem are
+    // still replaced normally so the output filename is sanitized too.
+    const filenameSpans =
+      prepared.filenameSegmentIndex === null
+        ? []
+        : approvedSpans.filter((span) => span.segmentIndex === prepared.filenameSegmentIndex);
+    const nameResult = sanitizeFilenameSpans(prepared.segments, filenameSpans, {
+      filename: prepared.name,
+      entityMap,
+      ...(vault ? { vault: { data: vault, defaultMode: context.defaultMode } } : {}),
+    });
     return {
       ok: true,
       text: '',
       bytes: new Uint8Array(0),
-      filename: prepared.name,
+      filename: nameResult.filename,
       ...(vault ? { vault } : {}),
-      entityMap,
-      recordsCreated: [],
+      entityMap: nameResult.entityMap,
+      recordsCreated: nameResult.recordsCreated,
       typeChanged: [],
       formulaGuarded: [],
       replacedCount: approvedSpans.length,
-      tokens: [],
+      tokens: nameResult.tokens,
     };
   }
 
