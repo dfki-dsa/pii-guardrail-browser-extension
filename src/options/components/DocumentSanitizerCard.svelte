@@ -125,8 +125,8 @@
 			say('Restoring needs the identity vault, and cross-session memory is off.', 'error');
 			return;
 		}
-		if (prepared.convertedFrom || prepared.officeRewrite) {
-			say('Restore works on sanitized text files (.txt, .md, .csv, .json), not Office or PDF documents.', 'error');
+		if (prepared.convertedFrom || prepared.officeRewrite || prepared.imageOcr) {
+			say('Restore works on sanitized text files (.txt, .md, .csv, .json), not Office, PDF, or image files.', 'error');
 			return;
 		}
 		const restored = restorePreparedFile(prepared, get(vaultData));
@@ -195,6 +195,7 @@
 				...(prepared.doc.fallbackReason ? { fallbackReason: prepared.doc.fallbackReason } : {}),
 				...(prepared.convertedFrom ? { convertedFrom: prepared.convertedFrom } : {}),
 				...(prepared.officeRewrite ? { rewrittenInPlace: prepared.officeRewrite.sourceFormat } : {}),
+				...(prepared.imageOcr ? { imageOcr: true } : {}),
 				nerParticipated: scanned.nerParticipated,
 				segments: prepared.segments,
 				spans: scanned.spans,
@@ -285,7 +286,7 @@
 				bind:this={fileInput}
 				id="pg-sanitizer-file"
 				type="file"
-				accept={mode === 'restore' ? '.txt,.md,.csv,.json' : '.txt,.md,.csv,.json,.docx,.xlsx,.pdf'}
+				accept={mode === 'restore' ? '.txt,.md,.csv,.json' : '.txt,.md,.csv,.json,.docx,.xlsx,.pdf,.png,.jpg,.jpeg,.webp,.bmp'}
 				hidden
 				onchange={onPicked}
 			/>

@@ -438,6 +438,8 @@ function isBackgroundRequest(message: Message): boolean {
   return message.type === "DETECT_PII"
     || message.type === "CANCEL_DETECTION"
     || message.type === "EXTRACT_PDF_TEXT"
+    || message.type === "OCR_IMAGE"
+    || message.type === "REDACT_IMAGE"
     || message.type === "GET_NER_STATUS"
     || message.type === "OPEN_OPTIONS_PAGE"
     || message.type === "GET_SYSTEM_COMPATIBILITY_STATUS"
@@ -507,6 +509,32 @@ async function handleMessage(
         sendResponse({
           type: "PDF_TEXT_RESULT",
           payload: { ok: false, reason: "invalid-pdf" },
+        });
+      }
+      break;
+    }
+
+    case "OCR_IMAGE": {
+      try {
+        const response = await withOffscreenOperation(() => chrome.runtime.sendMessage(message));
+        sendResponse(response);
+      } catch {
+        sendResponse({
+          type: "OCR_IMAGE_RESULT",
+          payload: { ok: false, reason: "ocr-unavailable" },
+        });
+      }
+      break;
+    }
+
+    case "REDACT_IMAGE": {
+      try {
+        const response = await withOffscreenOperation(() => chrome.runtime.sendMessage(message));
+        sendResponse(response);
+      } catch {
+        sendResponse({
+          type: "REDACT_IMAGE_RESULT",
+          payload: { ok: false, reason: "invalid-image" },
         });
       }
       break;

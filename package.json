@@ -11,6 +11,7 @@
     "prepare:model:ai4privacy": "node scripts/prepare-ai4privacy-model.js",
     "prepare:model:bardsai": "node scripts/prepare-bardsai-model.js",
     "prepare:model:hikmaai": "node scripts/prepare-hikmaai-model.js",
+    "prepare:ocr": "node scripts/prepare-ocr-assets.js",
     "convert:model:fp16": "node scripts/convert-source-models-to-fp16.js",
     "convert:model:fp16:bardsai": "node scripts/convert-source-models-to-fp16.js --model bardsai",
     "convert:model:fp16:hikmaai": "node scripts/convert-source-models-to-fp16.js --model hikmaai",
@@ -66,6 +67,7 @@
   },
   "dependencies": {
     "@huggingface/transformers": "4.2.0",
-    "pdfjs-dist": "4.10.38"
+    "pdfjs-dist": "4.10.38",
+    "tesseract.js": "5.1.1"
   }
 }

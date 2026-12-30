@@ -72,7 +72,10 @@
 	<div class="row">
 		<div class="info">
 			<span class="row-label">Images</span>
-			<p class="hint">Screenshots and photos are not read. Remembered apart from documents.</p>
+			<p class="hint">
+				Screenshots and photos with readable text are OCR-scanned locally and redacted with solid boxes (EXIF
+				removed). Images without readable text follow this setting, remembered apart from documents.
+			</p>
 		</div>
 		<select
 			aria-label="Images"

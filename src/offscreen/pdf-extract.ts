@@ -10,9 +10,12 @@
 
 import * as pdfjsLib from 'pdfjs-dist';
 import { MAX_FILE_GUARD_BYTES, MAX_PDF_GUARD_BYTES } from '../shared/file-formats/encoding';
+import { ocrImageSource, type OcrImageResult } from './ocr-engine';
 
 /** Hard page cap so a huge PDF cannot stall the offscreen worker. */
 export const MAX_PDF_PAGES = 200;
+/** Max pages OCR'd on a scanned (image-only) PDF to keep latency bounded. */
+export const MAX_OCR_PDF_PAGES = 10;
 
 export type PdfExtractFailureReason = 'encrypted' | 'invalid-pdf' | 'empty-pdf' | 'oversized';
 
@@ -183,6 +186,8 @@ function isPasswordError(err: unknown): boolean {
 
 export interface PdfDocumentLoader {
   getDocument: typeof pdfjsLib.getDocument;
+  /** Optional OCR callback for scanned PDFs (defaults to local offline Tesseract OCR). */
+  ocrCanvas?: (canvas: HTMLCanvasElement) => Promise<OcrImageResult>;
 }
 
 /**
@@ -292,9 +297,54 @@ export async function extractPdfText(
       }
     }
 
-    // A scanned PDF that only has reviewer notes or form fields still lacks a
-    // page text layer and must be refused as empty-pdf rather than exported.
+    // A scanned PDF that only has reviewer notes or form fields lacks a page
+    // text layer. Try local offline OCR on up to MAX_OCR_PDF_PAGES pages before
+    // refusing as empty-pdf.
     if (!hasPageText) {
+      const runOcr = loader.ocrCanvas ?? (typeof document !== 'undefined' ? (c: HTMLCanvasElement) => ocrImageSource(c) : null);
+      if (runOcr && pdf.numPages <= MAX_OCR_PDF_PAGES && typeof document !== 'undefined') {
+        const ocrPages: Array<{ number: number; text: string }> = [];
+        let ocrRemaining = MAX_FILE_GUARD_BYTES;
+        for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+          const page = await pdf.getPage(pageNumber);
+          const canvas = document.createElement('canvas');
+          try {
+            const viewport = page.getViewport({ scale: 2 });
+            canvas.width = Math.max(1, Math.floor(viewport.width));
+            canvas.height = Math.max(1, Math.floor(viewport.height));
+            const ctx = canvas.getContext('2d');
+            if (!ctx) continue;
+            await page.render({ canvasContext: ctx, viewport }).promise;
+            const ocr = await runOcr(canvas);
+            if (!ocr.ok) {
+              if (ocr.reason === 'ocr-unavailable') break;
+              if (ocr.reason === 'oversized') return { ok: false, reason: 'oversized' };
+              continue;
+            }
+            ocrRemaining -= ocr.text.length + 16;
+            if (ocrRemaining < 0) return { ok: false, reason: 'oversized' };
+            ocrPages.push({ number: pageNumber, text: ocr.text });
+          } finally {
+            canvas.width = 0;
+            canvas.height = 0;
+            page.cleanup();
+          }
+        }
+        if (ocrPages.length > 0) {
+          const sections =
+            pdf.numPages <= 1 && ocrPages.length === 1 && extraFields.length === 0
+              ? [ocrPages[0].text]
+              : [
+                  ...ocrPages.map((p) => `## Page ${p.number}\n\n${p.text}`),
+                  ...(extraFields.length > 0 ? [`## Form fields\n\n${extraFields.join('\n')}`] : []),
+                ];
+          const text = `${sections.join('\n\n')}\n`;
+          if (new TextEncoder().encode(text).length > MAX_FILE_GUARD_BYTES) {
+            return { ok: false, reason: 'oversized' };
+          }
+          return { ok: true, format: 'md', extension: '.md', mimeType: 'text/markdown', text };
+        }
+      }
       return { ok: false, reason: 'empty-pdf' };
     }
 

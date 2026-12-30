@@ -8,6 +8,7 @@ const {
   getNerAssetCopyPatterns,
 } = require('./scripts/extension-packaging');
 const { renderTermsHtml } = require('./scripts/terms-html');
+const { stripTesseractRemoteDefaults } = require('./scripts/strip-tesseract-remote-defaults-loader');
 
 class TermsHtmlPlugin {
   constructor(options = {}) {
@@ -89,6 +90,13 @@ module.exports = (_env = {}) => {
           use: path.resolve(__dirname, 'scripts/strip-remote-defaults-loader.js'),
         },
         {
+          // Strip tesseract.js's unused jsDelivr CDN fallback strings.
+          // ocr-engine.ts always passes local chrome.runtime.getURL(...) paths.
+          test: /\.m?js$/,
+          include: path.resolve(__dirname, 'node_modules/tesseract.js'),
+          use: path.resolve(__dirname, 'scripts/strip-tesseract-remote-defaults-loader.js'),
+        },
+        {
           test: /\.svelte$/,
           use: {
             loader: 'svelte-loader',
@@ -163,6 +171,20 @@ module.exports = (_env = {}) => {
           {
             from: 'node_modules/pdfjs-dist/cmaps',
             to: 'vendor/pdfjs/cmaps',
+          },
+          {
+            from: 'node_modules/tesseract.js/dist/worker.min.js',
+            to: 'vendor/tesseract/worker.min.js',
+            transform: (content) => Buffer.from(stripTesseractRemoteDefaults(content.toString('utf8')), 'utf8'),
+          },
+          {
+            from: 'node_modules/tesseract.js-core/tesseract-core-simd-lstm.wasm.js',
+            to: 'vendor/tesseract/tesseract-core-simd-lstm.wasm.js',
+          },
+          {
+            from: 'generated/models/ocr',
+            to: 'models/ocr',
+            noErrorOnMissing: true,
           },
           ...getNerAssetCopyPatterns(__dirname),
         ],

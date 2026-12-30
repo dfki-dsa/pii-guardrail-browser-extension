@@ -25,6 +25,7 @@ import {
 import {
   createRuntimeDetect,
   prepareFile,
+  redactPreparedImage,
   sanitizePreparedFile,
   toOutputFile,
   unsupportedReasonText,
@@ -324,9 +325,9 @@ export class FileGuardFlow {
         continue;
       }
 
-      // A converted Office/PDF document is always reviewed, even with nothing
-      // found: the user has to see that the text, not the document, goes up.
-      if (scanned.spans.length === 0 && !prepared.convertedFrom) {
+      // A converted Office/PDF document or OCR-scanned image is always reviewed,
+      // even with nothing found: OCR can miss handwriting or non-text details.
+      if (scanned.spans.length === 0 && !prepared.convertedFrom && !prepared.imageOcr) {
         const cleanFile = prepared.officeRewrite
           ? toOutputFile(prepared, { bytes: prepared.officeRewrite.rebuild([]), filename: prepared.name })
           : file;
@@ -345,6 +346,7 @@ export class FileGuardFlow {
           ...(prepared.doc.fallbackReason ? { fallbackReason: prepared.doc.fallbackReason } : {}),
           ...(prepared.convertedFrom ? { convertedFrom: prepared.convertedFrom } : {}),
           ...(prepared.officeRewrite ? { rewrittenInPlace: prepared.officeRewrite.sourceFormat } : {}),
+          ...(prepared.imageOcr ? { imageOcr: true } : {}),
           nerParticipated: scanned.nerParticipated,
           segments: prepared.segments,
           spans: scanned.spans,
@@ -386,7 +388,10 @@ export class FileGuardFlow {
       // Nothing selected in a converted or in-place rewritten Office document
       // still sends the rebuilt copy (with metadata stripped), never the original,
       // unless the user explicitly chose "Upload original".
-      if (decision.action === 'upload-original' || (decision.spans.length === 0 && !prepared.convertedFrom && !prepared.officeRewrite)) {
+      if (
+        decision.action === 'upload-original' ||
+        (decision.spans.length === 0 && !prepared.convertedFrom && !prepared.officeRewrite && !prepared.imageOcr)
+      ) {
         outcome.upload.push({ order, file });
         outcome.unreviewed.push(file.name);
         continue;
@@ -503,12 +508,21 @@ export class FileGuardFlow {
         this.deps.commitEntityMap(live);
       }
       for (const output of cleared) {
-        outcome.upload.push({ order: output.entry.order, file: output.file });
-        outcome.sanitized.push(output.file);
+        let uploadFile = output.file;
+        if (output.entry.prepared.imageOcr) {
+          const redacted = await redactPreparedImage(output.entry.prepared, output.entry.approvedSpans);
+          if (!redacted.ok) {
+            committed.failed.push({ entry: output.entry, reason: redacted.reason });
+            continue;
+          }
+          uploadFile = toOutputFile(output.entry.prepared, redacted);
+        }
+        outcome.upload.push({ order: output.entry.order, file: uploadFile });
+        outcome.sanitized.push(uploadFile);
         outcome.replacedCount += output.replacedCount;
         for (const token of output.meanings.keys()) outcome.tokens.add(token);
         const source = output.entry.prepared.convertedFrom?.sourceName;
-        if (source) outcome.converted.push(`${source} as ${output.file.name}`);
+        if (source) outcome.converted.push(`${source} as ${uploadFile.name}`);
       }
 
       // Asked only now, with the vault saved: a dialog left open between the

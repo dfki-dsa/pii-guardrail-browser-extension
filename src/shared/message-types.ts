@@ -193,6 +193,51 @@ export interface PdfTextResultResponse {
     | { ok: false; reason: 'encrypted' | 'invalid-pdf' | 'empty-pdf' | 'oversized' };
 }
 
+export interface OcrBoxMessage {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+export interface OcrWordMessage {
+  text: string;
+  start: number;
+  end: number;
+  bbox: OcrBoxMessage;
+}
+
+export interface OcrImageRequest {
+  type: 'OCR_IMAGE';
+  payload: {
+    bytesBase64: string;
+    mimeType: string;
+  };
+}
+
+export interface OcrImageResultResponse {
+  type: 'OCR_IMAGE_RESULT';
+  payload:
+    | { ok: true; text: string; words: OcrWordMessage[] }
+    | { ok: false; reason: 'empty-image' | 'invalid-image' | 'oversized' | 'ocr-unavailable' };
+}
+
+export interface RedactImageRequest {
+  type: 'REDACT_IMAGE';
+  payload: {
+    bytesBase64: string;
+    mimeType: string;
+    boxes: OcrBoxMessage[];
+  };
+}
+
+export interface RedactImageResultResponse {
+  type: 'REDACT_IMAGE_RESULT';
+  payload:
+    | { ok: true; bytesBase64: string; mimeType: 'image/png' }
+    | { ok: false; reason: 'invalid-image' };
+}
+
 export interface GetNerStatusRequest {
   type: 'GET_NER_STATUS';
   payload?: {
@@ -471,6 +516,10 @@ export type Message =
   | PiiResultResponse
   | ExtractPdfTextRequest
   | PdfTextResultResponse
+  | OcrImageRequest
+  | OcrImageResultResponse
+  | RedactImageRequest
+  | RedactImageResultResponse
   | GetNerStatusRequest
   | NerStatusResponse
   | NerStatusChangedBroadcast

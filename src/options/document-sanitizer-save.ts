@@ -15,6 +15,7 @@
 import { EntityMap } from '../shared/entity-map';
 import type { SegmentSpan } from '../shared/file-formats';
 import {
+  redactPreparedImage,
   sanitizePreparedFile,
   type PreparedFile,
   type SanitizedFile,
@@ -81,9 +82,9 @@ export function createSanitizerSaver(deps: SanitizerSaveDeps): SanitizerSaver {
     const token = reviewToken;
     // A second click while the first is still being saved.
     if (destroyed || savingToken === token) return;
-    // A converted document or in-place Office rewrite is worth saving with
-    // nothing replaced (the converted text or metadata-stripped copy is the deliverable).
-    if (spans.length === 0 && !prepared.convertedFrom && !prepared.officeRewrite) {
+    // A converted document, in-place Office rewrite, or OCR image is worth
+    // saving with nothing replaced (converted text or EXIF/metadata-stripped copy).
+    if (spans.length === 0 && !prepared.convertedFrom && !prepared.officeRewrite && !prepared.imageOcr) {
       deps.say('Nothing was selected, so there is nothing to replace.');
       return;
     }
@@ -95,6 +96,21 @@ export function createSanitizerSaver(deps: SanitizerSaveDeps): SanitizerSaver {
     handle?.setBusy(true);
 
     try {
+      if (prepared.imageOcr) {
+        const redacted = await redactPreparedImage(prepared, spans);
+        if (!current()) return;
+        if (!redacted.ok) {
+          deps.say(`${prepared.name} could not be redacted: ${redacted.reason}`, 'error');
+          return;
+        }
+        deps.download(new Blob([redacted.bytes as BlobPart], { type: redacted.mimeType }), redacted.filename);
+        deps.closeReview();
+        deps.say(
+          `Saved ${redacted.filename} with ${redacted.replacedCount} ${redacted.replacedCount === 1 ? 'item' : 'items'} covered (EXIF metadata removed).`,
+        );
+        return;
+      }
+
       let rebuilt: Rebuilt;
 
       if (deps.vaultEnabled() && spans.length > 0) {

@@ -6,12 +6,17 @@ import type {
   GetNerStatusRequest,
   Message,
   NerStatusResponse,
+  OcrImageRequest,
+  OcrImageResultResponse,
   OffscreenPongResponse,
   PdfTextResultResponse,
   PiiResultResponse,
+  RedactImageRequest,
+  RedactImageResultResponse,
 } from '../shared/message-types';
 import { debugLog, initDebugFlag } from './debug';
 import { detectWithExternalNer, getNerStatus } from './detection';
+import { ocrImageBytes, redactImageBytes } from './ocr-engine';
 import { extractPdfText } from './pdf-extract';
 
 function decodeBase64Bytes(base64: string): Uint8Array {
@@ -19,6 +24,15 @@ function decodeBase64Bytes(base64: string): Uint8Array {
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return bytes;
+}
+
+function encodeBase64Bytes(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 8192;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
 }
 
 initDebugFlag();
@@ -91,6 +105,67 @@ chrome.runtime.onMessage.addListener(
           const failure: PdfTextResultResponse = {
             type: 'PDF_TEXT_RESULT',
             payload: { ok: false, reason: 'invalid-pdf' },
+          };
+          sendResponse(failure);
+        });
+      return true;
+    }
+
+    if (message.type === 'OCR_IMAGE') {
+      const { bytesBase64, mimeType } = (message as OcrImageRequest).payload;
+      let bytes: Uint8Array;
+      try {
+        bytes = decodeBase64Bytes(bytesBase64);
+      } catch {
+        const failure: OcrImageResultResponse = {
+          type: 'OCR_IMAGE_RESULT',
+          payload: { ok: false, reason: 'invalid-image' },
+        };
+        sendResponse(failure);
+        return false;
+      }
+      ocrImageBytes(bytes, mimeType)
+        .then((result) => {
+          const response: OcrImageResultResponse = { type: 'OCR_IMAGE_RESULT', payload: result };
+          sendResponse(response);
+        })
+        .catch(() => {
+          const failure: OcrImageResultResponse = {
+            type: 'OCR_IMAGE_RESULT',
+            payload: { ok: false, reason: 'invalid-image' },
+          };
+          sendResponse(failure);
+        });
+      return true;
+    }
+
+    if (message.type === 'REDACT_IMAGE') {
+      const { bytesBase64, mimeType, boxes } = (message as RedactImageRequest).payload;
+      let bytes: Uint8Array;
+      try {
+        bytes = decodeBase64Bytes(bytesBase64);
+      } catch {
+        const failure: RedactImageResultResponse = {
+          type: 'REDACT_IMAGE_RESULT',
+          payload: { ok: false, reason: 'invalid-image' },
+        };
+        sendResponse(failure);
+        return false;
+      }
+      redactImageBytes(bytes, mimeType, boxes)
+        .then((result) => {
+          const response: RedactImageResultResponse = {
+            type: 'REDACT_IMAGE_RESULT',
+            payload: result.ok
+              ? { ok: true, bytesBase64: encodeBase64Bytes(result.bytes), mimeType: result.mimeType }
+              : result,
+          };
+          sendResponse(response);
+        })
+        .catch(() => {
+          const failure: RedactImageResultResponse = {
+            type: 'REDACT_IMAGE_RESULT',
+            payload: { ok: false, reason: 'invalid-image' },
           };
           sendResponse(failure);
         });
