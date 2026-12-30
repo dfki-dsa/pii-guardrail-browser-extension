@@ -9,6 +9,7 @@ const {
 } = require('./scripts/extension-packaging');
 const { renderTermsHtml } = require('./scripts/terms-html');
 const { stripTesseractRemoteDefaults } = require('./scripts/strip-tesseract-remote-defaults-loader');
+const { OCR_ASSETS } = require('./scripts/prepare-ocr-assets');
 
 class TermsHtmlPlugin {
   constructor(options = {}) {
@@ -183,11 +184,11 @@ module.exports = (_env = {}) => {
             from: 'node_modules/tesseract.js-core/tesseract-core-simd-lstm.wasm.js',
             to: 'vendor/tesseract/tesseract-core-simd-lstm.wasm.js',
           },
-          {
-            from: 'generated/models/ocr',
-            to: 'models/ocr',
+          ...OCR_ASSETS.map((asset) => ({
+            from: path.join('generated', 'models', 'ocr', asset.name),
+            to: 'models/ocr/[name][ext]',
             noErrorOnMissing: !requirePreparedOcr,
-          },
+          })),
           ...getNerAssetCopyPatterns(__dirname),
         ],
       }),
