@@ -96,6 +96,20 @@ export function createSanitizerSaver(deps: SanitizerSaveDeps): SanitizerSaver {
     handle?.setBusy(true);
 
     try {
+      // For OCR images, render the redacted PNG before touching the vault or
+      // sessionMap so a render failure or mid-render close leaves no orphaned
+      // filename identities behind.
+      let redactedImage: { bytes: Uint8Array; mimeType: 'image/png'; replacedCount: number } | null = null;
+      if (prepared.imageOcr) {
+        const rendered = await redactPreparedImage(prepared, spans);
+        if (!current()) return;
+        if (!rendered.ok) {
+          deps.say(`${prepared.name} could not be redacted: ${rendered.reason}`, 'error');
+          return;
+        }
+        redactedImage = rendered;
+      }
+
       let rebuilt: Rebuilt;
 
       const needsVault =
@@ -156,17 +170,11 @@ export function createSanitizerSaver(deps: SanitizerSaveDeps): SanitizerSaver {
 
       sessionMap = rebuilt.entityMap;
 
-      if (prepared.imageOcr) {
-        const redacted = await redactPreparedImage(prepared, spans, undefined, rebuilt.filename);
-        if (!current()) return;
-        if (!redacted.ok) {
-          deps.say(`${prepared.name} could not be redacted: ${redacted.reason}`, 'error');
-          return;
-        }
-        deps.download(new Blob([redacted.bytes as BlobPart], { type: redacted.mimeType }), redacted.filename);
+      if (redactedImage) {
+        deps.download(new Blob([redactedImage.bytes as BlobPart], { type: redactedImage.mimeType }), rebuilt.filename);
         deps.closeReview();
         deps.say(
-          `Saved ${redacted.filename} with ${redacted.replacedCount} ${redacted.replacedCount === 1 ? 'item' : 'items'} covered (EXIF metadata removed).`,
+          `Saved ${rebuilt.filename} with ${redactedImage.replacedCount} ${redactedImage.replacedCount === 1 ? 'item' : 'items'} covered (EXIF metadata removed).`,
         );
         return;
       }

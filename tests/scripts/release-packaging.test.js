@@ -16,6 +16,7 @@ const {
   ONNX_RUNTIME_ASSETS,
   REQUIRED_MODEL_ASSETS,
 } = require('../../scripts/extension-packaging');
+const { OCR_ASSETS } = require('../../scripts/prepare-ocr-assets');
 
 function writeFile(filePath, contents = 'fixture') {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -39,6 +40,9 @@ function writePreparedAssets(root) {
   }
   for (const asset of ONNX_RUNTIME_ASSETS) {
     writeFile(path.join(root, 'node_modules', 'onnxruntime-web', 'dist', asset), 'runtime');
+  }
+  for (const asset of OCR_ASSETS) {
+    writeFile(path.join(root, 'generated', 'models', 'ocr', asset.name), 'ocr');
   }
 }
 
