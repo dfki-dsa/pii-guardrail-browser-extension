@@ -37,6 +37,8 @@ class TermsHtmlPlugin {
 module.exports = (_env = {}) => {
   const requirePreparedModel =
     process.env.NER_MODEL_ASSETS_REQUIRED === '1' || _env.requireNerModelAssets === true;
+  const requirePreparedOcr =
+    process.env.OCR_MODEL_ASSETS_REQUIRED === '1' || _env.requireOcrModelAssets === true;
 
   return {
     entry: {
@@ -184,7 +186,7 @@ module.exports = (_env = {}) => {
           {
             from: 'generated/models/ocr',
             to: 'models/ocr',
-            noErrorOnMissing: !requirePreparedModel,
+            noErrorOnMissing: !requirePreparedOcr,
           },
           ...getNerAssetCopyPatterns(__dirname),
         ],

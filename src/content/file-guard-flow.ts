@@ -536,6 +536,19 @@ export class FileGuardFlow {
         await this.askAfterRebuildFailure(entry, reason, outcome);
       }
       for (const clash of committed.clashed) {
+        if (clash.entry.prepared.imageOcr) {
+          const redacted = await redactPreparedImage(
+            clash.entry.prepared,
+            clash.entry.approvedSpans,
+            undefined,
+            clash.file.name,
+          );
+          if (!redacted.ok) {
+            await this.askAfterRebuildFailure(clash.entry, redacted.reason, outcome);
+            continue;
+          }
+          clash.file = toOutputFile(clash.entry.prepared, redacted);
+        }
         await this.askAfterTokenClash(clash, outcome);
       }
     }

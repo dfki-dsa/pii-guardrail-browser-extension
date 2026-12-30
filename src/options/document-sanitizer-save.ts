@@ -96,29 +96,16 @@ export function createSanitizerSaver(deps: SanitizerSaveDeps): SanitizerSaver {
     handle?.setBusy(true);
 
     try {
-      if (prepared.imageOcr) {
-        const preview = sanitizePreparedFile(prepared, spans, {
-          defaultMode: settings.defaultReplacementMode,
-          entityMap: sessionMap,
-        });
-        const outputName = preview.ok ? preview.filename : prepared.name;
-        const redacted = await redactPreparedImage(prepared, spans, undefined, outputName);
-        if (!current()) return;
-        if (!redacted.ok) {
-          deps.say(`${prepared.name} could not be redacted: ${redacted.reason}`, 'error');
-          return;
-        }
-        deps.download(new Blob([redacted.bytes as BlobPart], { type: redacted.mimeType }), redacted.filename);
-        deps.closeReview();
-        deps.say(
-          `Saved ${redacted.filename} with ${redacted.replacedCount} ${redacted.replacedCount === 1 ? 'item' : 'items'} covered (EXIF metadata removed).`,
-        );
-        return;
-      }
-
       let rebuilt: Rebuilt;
 
-      if (deps.vaultEnabled() && spans.length > 0) {
+      const needsVault =
+        deps.vaultEnabled() &&
+        (prepared.imageOcr
+          ? prepared.filenameSegmentIndex !== null &&
+            spans.some((span) => span.segmentIndex === prepared.filenameSegmentIndex)
+          : spans.length > 0);
+
+      if (needsVault) {
         // Rebuilt inside the transaction: on the vault as storage holds it,
         // and again on a newer one if another tab saved identities between
         // the read and the write. The placeholders in the file that is
@@ -168,6 +155,22 @@ export function createSanitizerSaver(deps: SanitizerSaveDeps): SanitizerSaver {
       }
 
       sessionMap = rebuilt.entityMap;
+
+      if (prepared.imageOcr) {
+        const redacted = await redactPreparedImage(prepared, spans, undefined, rebuilt.filename);
+        if (!current()) return;
+        if (!redacted.ok) {
+          deps.say(`${prepared.name} could not be redacted: ${redacted.reason}`, 'error');
+          return;
+        }
+        deps.download(new Blob([redacted.bytes as BlobPart], { type: redacted.mimeType }), redacted.filename);
+        deps.closeReview();
+        deps.say(
+          `Saved ${redacted.filename} with ${redacted.replacedCount} ${redacted.replacedCount === 1 ? 'item' : 'items'} covered (EXIF metadata removed).`,
+        );
+        return;
+      }
+
       deps.download(new Blob([rebuilt.bytes as BlobPart], { type: prepared.mimeType }), rebuilt.filename);
       deps.closeReview();
       const from = prepared.convertedFrom ? `, converted from ${prepared.convertedFrom.sourceName}` : '';
