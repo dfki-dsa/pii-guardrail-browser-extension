@@ -7,6 +7,7 @@ import {
 } from '../../src/offscreen/ocr-engine';
 import { MAX_IMAGE_GUARD_BYTES } from '../../src/shared/file-formats/encoding';
 import {
+  alignSpansToOcrWords,
   boxesForSpans,
   prepareImageFromBytes,
   redactPreparedImage,
@@ -201,6 +202,60 @@ describe('ocr-engine (Phase 4a)', () => {
       reason: 'empty-image',
     }));
     expect(fallback).toEqual({ kind: 'image' });
+  });
+
+  test('alignSpansToOcrWords snaps partial body spans to full OCR word boundaries', async () => {
+    const words = [
+      { text: 'Email:', start: 0, end: 6, bbox: { x0: 0, y0: 0, x1: 40, y1: 14 } },
+      { text: 'Iluákas.weber@example.de', start: 7, end: 31, bbox: { x0: 45, y0: 0, x1: 210, y1: 14 } },
+    ];
+    const file = { name: 'receipt.png', type: 'image/png', size: 10, lastModified: 1234 };
+    const ready = await prepareImageFromBytes(file, Uint8Array.from([137, 80, 78, 71]), 'image/png', async () => ({
+      ok: true,
+      text: 'Email: Iluákas.weber@example.de',
+      words,
+    }));
+    expect(ready.kind).toBe('ready');
+    if (ready.kind !== 'ready') return;
+
+    const aligned = alignSpansToOcrWords(ready.file, [
+      {
+        segmentIndex: 0,
+        startChar: 14,
+        endChar: 31,
+        text: '.weber@example.de',
+        entity_type: 'EMAIL',
+        score: 0.99,
+        source: 'regex',
+        role: 'value',
+        selectedByDefault: true,
+      },
+      {
+        segmentIndex: 1,
+        startChar: 0,
+        endChar: 4,
+        text: 'rece',
+        entity_type: 'PERSON',
+        score: 0.8,
+        source: 'ner',
+        role: 'filename',
+        selectedByDefault: true,
+      },
+    ]);
+
+    expect(aligned[0]).toMatchObject({
+      segmentIndex: 0,
+      startChar: 7,
+      endChar: 31,
+      text: 'Iluákas.weber@example.de',
+      entity_type: 'EMAIL',
+    });
+    expect(aligned[1]).toMatchObject({
+      segmentIndex: 1,
+      startChar: 0,
+      endChar: 4,
+      text: 'rece',
+    });
   });
 
   test('stripTesseractRemoteDefaults removes jsDelivr CDN URLs', () => {

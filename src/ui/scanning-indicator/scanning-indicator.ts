@@ -20,13 +20,51 @@ const SCANNING_INDICATOR_STYLES = `
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    padding: 8px 10px 8px 12px;
+    padding: 8px 10px 11px 12px;
     border-radius: var(--pg-radius-md);
     font-size: 13px;
     line-height: 1.4;
     pointer-events: auto;
     white-space: nowrap;
+    overflow: hidden;
     animation: pg-design-pop-in 160ms ease-out;
+  }
+
+  .pg-progress-track {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 3px;
+    background: rgb(148 163 184 / 22%);
+    overflow: hidden;
+  }
+
+  .pg-progress-bar {
+    height: 100%;
+    width: 38%;
+    background: var(--pg-color-accent);
+    border-radius: 999px;
+    animation: pg-progress-indeterminate 1.25s ease-in-out infinite;
+  }
+
+  .pg-progress-bar[data-determinate="true"] {
+    animation: none;
+    transition: width 180ms ease-out;
+  }
+
+  .pg-indicator[data-state="warning"] .pg-progress-bar {
+    background: var(--pg-color-warning);
+  }
+
+  @keyframes pg-progress-indeterminate {
+    0% {
+      transform: translateX(-110%);
+    }
+
+    100% {
+      transform: translateX(320%);
+    }
   }
 
   .pg-status-dot {
@@ -100,6 +138,7 @@ export class ScanningIndicator {
   private indicatorEl: HTMLDivElement | null = null;
   private labelEl: HTMLSpanElement | null = null;
   private counterEl: HTMLSpanElement | null = null;
+  private progressBarEl: HTMLDivElement | null = null;
   private mounted = false;
   private tierTwoTimer: number | null = null;
   private tierThreeTimer: number | null = null;
@@ -165,6 +204,19 @@ export class ScanningIndicator {
   }
 
   /**
+   * Show an indeterminate progress bar with a custom status message (for
+   * example while OCR or PDF extraction is reading a file before scanning).
+   */
+  setStatus(label: string): void {
+    this.progressLabel = label;
+    this.setLabel(label);
+    if (this.progressBarEl) {
+      this.progressBarEl.removeAttribute('data-determinate');
+      this.progressBarEl.style.width = '';
+    }
+  }
+
+  /**
    * Show determinate progress for a file scanned in parts: "Scanning
    * report.csv (part 3 of 12)". Once called, the label is owned by progress
    * and the time-based "Still scanning" wording no longer replaces it; the
@@ -174,9 +226,18 @@ export class ScanningIndicator {
     const subject = fileName ? `Scanning ${shortenFileName(fileName)}` : 'Scanning for personal data';
     if (totalWindows <= 1) {
       this.progressLabel = subject;
+      if (this.progressBarEl) {
+        this.progressBarEl.removeAttribute('data-determinate');
+        this.progressBarEl.style.width = '';
+      }
     } else {
       const part = Math.min(totalWindows, Math.max(1, completedWindows + 1));
       this.progressLabel = `${subject} (part ${part} of ${totalWindows})`;
+      if (this.progressBarEl) {
+        const pct = Math.min(100, Math.max(8, Math.round((part / totalWindows) * 100)));
+        this.progressBarEl.setAttribute('data-determinate', 'true');
+        this.progressBarEl.style.width = `${pct}%`;
+      }
     }
     this.setLabel(this.progressLabel);
   }
@@ -190,12 +251,14 @@ export class ScanningIndicator {
         <span class="pg-counter"></span>
         <span class="pg-ellipsis" aria-hidden="true"></span>
         <button class="pg-cancel pg-design-button pg-design-button-subtle" type="button">Cancel</button>
+        <div class="pg-progress-track" aria-hidden="true"><div class="pg-progress-bar"></div></div>
       </div>
     `;
 
     this.indicatorEl = this.shadow.querySelector('.pg-indicator');
     this.labelEl = this.shadow.querySelector('.pg-label');
     this.counterEl = this.shadow.querySelector('.pg-counter');
+    this.progressBarEl = this.shadow.querySelector('.pg-progress-bar');
     this.shadow.querySelector('.pg-cancel')?.addEventListener('click', () => {
       this.invokeCancel();
     });

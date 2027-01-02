@@ -364,7 +364,7 @@ async function recordSupportedPageActivity(
  * get a pong (or give up after ~1s — at which point any forwarded call will
  * surface its own error).
  */
-async function waitForOffscreenReady(attempts = 20, delayMs = 50): Promise<void> {
+async function waitForOffscreenReady(attempts = 100, delayMs = 50): Promise<void> {
   for (let i = 0; i < attempts; i++) {
     try {
       const pong = await chrome.runtime.sendMessage({ type: "OFFSCREEN_PING" });
@@ -377,6 +377,8 @@ async function waitForOffscreenReady(attempts = 20, delayMs = 50): Promise<void>
     }
     await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
+  invalidateOffscreenReady();
+  throw new Error("Timed out waiting for offscreen document");
 }
 
 /**
@@ -503,7 +505,9 @@ async function handleMessage(
 
     case "EXTRACT_PDF_TEXT": {
       try {
-        const response = await withOffscreenOperation(() => chrome.runtime.sendMessage(message));
+        const response = await withOffscreenOperation(() =>
+          chrome.runtime.sendMessage({ ...message, __toOffscreen: true }),
+        );
         sendResponse(response);
       } catch {
         sendResponse({
@@ -516,7 +520,9 @@ async function handleMessage(
 
     case "OCR_IMAGE": {
       try {
-        const response = await withOffscreenOperation(() => chrome.runtime.sendMessage(message));
+        const response = await withOffscreenOperation(() =>
+          chrome.runtime.sendMessage({ ...message, __toOffscreen: true }),
+        );
         sendResponse(response);
       } catch {
         sendResponse({
@@ -529,7 +535,9 @@ async function handleMessage(
 
     case "REDACT_IMAGE": {
       try {
-        const response = await withOffscreenOperation(() => chrome.runtime.sendMessage(message));
+        const response = await withOffscreenOperation(() =>
+          chrome.runtime.sendMessage({ ...message, __toOffscreen: true }),
+        );
         sendResponse(response);
       } catch {
         sendResponse({

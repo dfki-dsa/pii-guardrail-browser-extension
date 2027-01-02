@@ -23,6 +23,7 @@ import {
   type UnsupportedFileReason,
 } from '../shared/file-formats';
 import {
+  alignSpansToOcrWords,
   createRuntimeDetect,
   prepareFile,
   redactPreparedImage,
@@ -225,21 +226,49 @@ export class FileGuardFlow {
     const images: Array<{ order: number; file: File }> = [];
     const documents: Array<{ order: number; file: File; reason: UnsupportedReason }> = [];
 
-    for (let order = 0; order < held.files.length; order++) {
-      const file = held.files[order];
-      if (order >= MAX_FILE_GUARD_FILES) {
-        documents.push({ order, file, reason: 'too-many' });
-        continue;
+    let prepareCanceled = false;
+    const prepareIndicator =
+      held.files.length > 0
+        ? new ScanningIndicator(theme, () => {
+            prepareCanceled = true;
+          })
+        : null;
+    if (prepareIndicator) prepareIndicator.start();
+    try {
+      const totalToRead = Math.min(held.files.length, MAX_FILE_GUARD_FILES);
+      for (let order = 0; order < held.files.length; order++) {
+        const file = held.files[order];
+        if (prepareCanceled) {
+          outcome.notUploaded.push(file.name);
+          continue;
+        }
+        if (order >= MAX_FILE_GUARD_FILES) {
+          documents.push({ order, file, reason: 'too-many' });
+          continue;
+        }
+        prepareIndicator?.setStatus(
+          totalToRead > 1 ? `Reading ${file.name} (${order + 1} of ${totalToRead})` : `Reading ${file.name}`,
+        );
+        let prepared: PrepareResult;
+        try {
+          prepared = await this.prepare(file);
+        } catch {
+          prepared = { kind: 'unsupported', reason: 'binary' };
+        }
+        if (prepareCanceled) {
+          outcome.notUploaded.push(file.name);
+          continue;
+        }
+        if (prepared.kind === 'ready') ready.push({ order, file, prepared: prepared.file });
+        else if (prepared.kind === 'image') images.push({ order, file });
+        else documents.push({ order, file, reason: prepared.reason });
       }
-      let prepared: PrepareResult;
-      try {
-        prepared = await this.prepare(file);
-      } catch {
-        prepared = { kind: 'unsupported', reason: 'binary' };
-      }
-      if (prepared.kind === 'ready') ready.push({ order, file, prepared: prepared.file });
-      else if (prepared.kind === 'image') images.push({ order, file });
-      else documents.push({ order, file, reason: prepared.reason });
+    } finally {
+      prepareIndicator?.stop();
+    }
+    if (prepareCanceled) {
+      await this.finish(held, outcome);
+      return;
     }
 
     // --- Files that cannot be reviewed ----------------------------------
@@ -338,6 +367,7 @@ export class FileGuardFlow {
         continue;
       }
 
+      const reviewSpans = alignSpansToOcrWords(prepared, scanned.spans);
       const overlay = new FileReviewOverlay(
         {
           fileName: prepared.name,
@@ -349,7 +379,7 @@ export class FileGuardFlow {
           ...(prepared.imageOcr ? { imageOcr: true } : {}),
           nerParticipated: scanned.nerParticipated,
           segments: prepared.segments,
-          spans: scanned.spans,
+          spans: reviewSpans,
           replacementMode: settings.defaultReplacementMode,
           vaultEnabled: settings.identityVaultEnabled,
           position: { index, total: ready.length },

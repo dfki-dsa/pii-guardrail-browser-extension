@@ -146,11 +146,19 @@ function localTesseractOptions(): Record<string, unknown> {
   };
 }
 
-/** Run local offline OCR on an image Blob or HTMLCanvasElement. */
-export async function ocrImageSource(
-  source: Blob | HTMLCanvasElement,
+export interface OcrSession {
+  recognize(source: Blob | HTMLCanvasElement): Promise<OcrImageResult>;
+  terminate(): Promise<void>;
+}
+
+/**
+ * Start a reusable local offline OCR worker session (used by multi-page
+ * scanned PDFs so the ~40 MiB traineddata loads once per document). Always
+ * call `terminate()` in a `finally` block so idle RAM returns to 0 MB.
+ */
+export async function createOcrSession(
   loader: OcrWorkerLoader = DEFAULT_LOADER,
-): Promise<OcrImageResult> {
+): Promise<{ ok: true; session: OcrSession } | { ok: false; reason: 'ocr-unavailable' }> {
   let worker: OcrWorkerLike | null = null;
   let startupSettled = false;
   let startupTimer: ReturnType<typeof setTimeout> | undefined;
@@ -193,24 +201,47 @@ export async function ocrImageSource(
     if (startupTimer !== undefined) clearTimeout(startupTimer);
   }
 
+  const activeWorker = worker;
+  return {
+    ok: true,
+    session: {
+      async recognize(source: Blob | HTMLCanvasElement): Promise<OcrImageResult> {
+        try {
+          const { data } = await activeWorker.recognize(source);
+          const { text, words } = buildOcrTextAndWords(data);
+          if (text.trim() === '' || words.length === 0) {
+            return { ok: false, reason: 'empty-image' };
+          }
+          if (new TextEncoder().encode(text).length > MAX_FILE_GUARD_BYTES) {
+            return { ok: false, reason: 'oversized' };
+          }
+          return { ok: true, text, words };
+        } catch {
+          return { ok: false, reason: 'invalid-image' };
+        }
+      },
+      async terminate(): Promise<void> {
+        try {
+          await activeWorker.terminate();
+        } catch {
+          // Ignore cleanup failures.
+        }
+      },
+    },
+  };
+}
+
+/** Run local offline OCR on an image Blob or HTMLCanvasElement. */
+export async function ocrImageSource(
+  source: Blob | HTMLCanvasElement,
+  loader: OcrWorkerLoader = DEFAULT_LOADER,
+): Promise<OcrImageResult> {
+  const started = await createOcrSession(loader);
+  if (!started.ok) return started;
   try {
-    const { data } = await worker.recognize(source);
-    const { text, words } = buildOcrTextAndWords(data);
-    if (text.trim() === '' || words.length === 0) {
-      return { ok: false, reason: 'empty-image' };
-    }
-    if (new TextEncoder().encode(text).length > MAX_FILE_GUARD_BYTES) {
-      return { ok: false, reason: 'oversized' };
-    }
-    return { ok: true, text, words };
-  } catch {
-    return { ok: false, reason: 'invalid-image' };
+    return await started.session.recognize(source);
   } finally {
-    try {
-      await worker.terminate();
-    } catch {
-      // Ignore cleanup failures.
-    }
+    await started.session.terminate();
   }
 }
 

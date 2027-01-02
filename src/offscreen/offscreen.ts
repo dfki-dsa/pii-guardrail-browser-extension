@@ -84,6 +84,7 @@ chrome.runtime.onMessage.addListener(
     }
 
     if (message.type === 'EXTRACT_PDF_TEXT') {
+      if (!(message as { __toOffscreen?: boolean }).__toOffscreen) return false;
       const { bytesBase64 } = (message as ExtractPdfTextRequest).payload;
       let bytes: Uint8Array;
       try {
@@ -112,6 +113,7 @@ chrome.runtime.onMessage.addListener(
     }
 
     if (message.type === 'OCR_IMAGE') {
+      if (!(message as { __toOffscreen?: boolean }).__toOffscreen) return false;
       const { bytesBase64, mimeType } = (message as OcrImageRequest).payload;
       let bytes: Uint8Array;
       try {
@@ -140,6 +142,7 @@ chrome.runtime.onMessage.addListener(
     }
 
     if (message.type === 'REDACT_IMAGE') {
+      if (!(message as { __toOffscreen?: boolean }).__toOffscreen) return false;
       const { bytesBase64, mimeType, boxes } = (message as RedactImageRequest).payload;
       let bytes: Uint8Array;
       try {

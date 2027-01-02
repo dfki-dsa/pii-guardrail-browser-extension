@@ -309,6 +309,77 @@ export function createRuntimeImageRedactor(): ImageRedactFn {
   };
 }
 
+/**
+ * Snap detected body spans on an OCR image to the full OCR word boundaries
+ * that `boxesForSpans` will actually black out, and merge any newly-overlapping
+ * body spans. This keeps the review UI 1-to-1 with the redacted PNG even when
+ * OCR misreads a single character inside an email or identifier.
+ */
+export function alignSpansToOcrWords(
+  prepared: PreparedFile,
+  spans: readonly SegmentSpan[],
+): SegmentSpan[] {
+  if (!prepared.imageOcr || spans.length === 0) return [...spans];
+  const words = prepared.imageOcr.words;
+  if (words.length === 0) return [...spans];
+
+  const filenameIdx = prepared.filenameSegmentIndex;
+  const filenameSpans: SegmentSpan[] = [];
+  const expandedBody: SegmentSpan[] = [];
+
+  for (const span of spans) {
+    if (span.segmentIndex === filenameIdx) {
+      filenameSpans.push(span);
+      continue;
+    }
+    const segment = prepared.segments[span.segmentIndex];
+    if (!segment) {
+      expandedBody.push(span);
+      continue;
+    }
+    let startChar = span.startChar;
+    let endChar = span.endChar;
+    for (const word of words) {
+      if (span.startChar < word.end && span.endChar > word.start) {
+        if (word.start < startChar) startChar = word.start;
+        if (word.end > endChar) endChar = word.end;
+      }
+    }
+    if (startChar !== span.startChar || endChar !== span.endChar) {
+      expandedBody.push({
+        ...span,
+        startChar,
+        endChar,
+        text: segment.value.slice(startChar, endChar),
+      });
+    } else {
+      expandedBody.push(span);
+    }
+  }
+
+  expandedBody.sort((a, b) => a.segmentIndex - b.segmentIndex || a.startChar - b.startChar || b.score - a.score);
+  const mergedBody: SegmentSpan[] = [];
+  for (const span of expandedBody) {
+    const prev = mergedBody[mergedBody.length - 1];
+    if (prev && prev.segmentIndex === span.segmentIndex && span.startChar < prev.endChar) {
+      const endChar = Math.max(prev.endChar, span.endChar);
+      const winner = span.score > prev.score ? span : prev;
+      const segment = prepared.segments[prev.segmentIndex];
+      mergedBody[mergedBody.length - 1] = {
+        ...winner,
+        startChar: prev.startChar,
+        endChar,
+        text: segment ? segment.value.slice(prev.startChar, endChar) : winner.text,
+        selectedByDefault: prev.selectedByDefault || span.selectedByDefault,
+      };
+    } else {
+      mergedBody.push(span);
+    }
+  }
+
+  return [...mergedBody, ...filenameSpans];
+}
+
 /** Map approved PII spans in OCR text to the pixel bounding boxes of overlapping OCR words. */
 export function boxesForSpans(
   words: readonly OcrWordMessage[],
@@ -708,7 +779,7 @@ export function unsupportedReasonText(reason: UnsupportedFileReason | 'directory
     case 'invalid-pdf':
       return 'it could not be read as a PDF';
     case 'empty-pdf':
-      return 'it contains no readable text layer (scanned PDFs are not reviewed yet)';
+      return 'it contains no readable text';
     case 'directory':
       return 'folders are not reviewed';
     case 'too-many':
