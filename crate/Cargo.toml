@@ -18,9 +18,6 @@ regex = { version = "1", default-features = false, features = ["std", "perf", "u
 # tract for ONNX inference (Phase 2 — stubbed for now)
 # tract-onnx = { version = "0.21", default-features = false }
 
-[dev-dependencies]
-wasm-bindgen-test = "=0.3.68"
-
 [profile.release]
 opt-level = "z"
 lto = true

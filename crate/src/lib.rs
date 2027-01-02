@@ -4,7 +4,6 @@ mod merger;
 mod ner;
 mod pipeline;
 mod regex_recognizers;
-mod tokenizer;
 pub mod types;
 
 use types::PipelineConfig;
