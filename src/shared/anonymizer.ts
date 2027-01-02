@@ -1,6 +1,6 @@
 import type { DetectionSource, EntityType, PiiSpan } from './message-types';
 import { EntityMap } from './entity-map';
-import { byteOffsetToStringIndex, sliceTextByByteOffsets } from './text-offsets';
+import { createTextOffsetMapper, type TextOffsetMapper } from './text-offsets';
 import {
   type IdentityVaultData,
   type IdentityRecord,
@@ -35,8 +35,15 @@ export interface VaultAnonymizeResult extends AnonymizeResult {
  * crosses past the end of an earlier one is merged into it, so every byte
  * covered by any span stays covered. On equal starts a manual span wins over
  * a detected one, then the longer span wins; a merge keeps the manual type.
+ *
+ * @param offsets - A mapper already built for `originalText`, to save building
+ *   another; one is built here only if a merge needs it.
  */
-export function mergeOverlappingSpans(originalText: string, spans: PiiSpan[]): PiiSpan[] {
+export function mergeOverlappingSpans(
+  originalText: string,
+  spans: PiiSpan[],
+  offsets?: TextOffsetMapper,
+): PiiSpan[] {
   const sorted = [...spans].sort(
     (a, b) =>
       a.start - b.start ||
@@ -50,10 +57,11 @@ export function mergeOverlappingSpans(originalText: string, spans: PiiSpan[]): P
       kept.push(span);
     } else if (span.end > prev.end) {
       const manualWins = span.source === 'manual' && prev.source !== 'manual';
+      offsets ??= createTextOffsetMapper(originalText);
       kept[kept.length - 1] = {
         ...prev,
         end: span.end,
-        text: sliceTextByByteOffsets(originalText, prev.start, span.end),
+        text: offsets.sliceByByteOffsets(prev.start, span.end),
         entity_type: manualWins ? span.entity_type : prev.entity_type,
         source: manualWins ? 'manual' : prev.source,
         score: Math.max(prev.score, span.score),
@@ -93,14 +101,15 @@ export function anonymize(
     return { text: originalText, entityMap };
   }
 
-  const sorted = mergeOverlappingSpans(originalText, spans);
+  const offsets = createTextOffsetMapper(originalText);
+  const sorted = mergeOverlappingSpans(originalText, spans, offsets);
 
   let result = '';
   let cursor = 0;
 
   for (const span of sorted) {
-    const start = byteOffsetToStringIndex(originalText, span.start);
-    const end = byteOffsetToStringIndex(originalText, span.end);
+    const start = offsets.byteOffsetToStringIndex(span.start);
+    const end = offsets.byteOffsetToStringIndex(span.end);
     // Append text before this span
     result += originalText.slice(cursor, start);
     // Replace span with placeholder
@@ -152,13 +161,14 @@ export function anonymizeWithVault(
     return { text: originalText, entityMap, vaultData, recordsTouched };
   }
 
-  const sorted = mergeOverlappingSpans(originalText, spans);
+  const offsets = createTextOffsetMapper(originalText);
+  const sorted = mergeOverlappingSpans(originalText, spans, offsets);
   let result = '';
   let cursor = 0;
 
   for (const span of sorted) {
-    const start = byteOffsetToStringIndex(originalText, span.start);
-    const end = byteOffsetToStringIndex(originalText, span.end);
+    const start = offsets.byteOffsetToStringIndex(span.start);
+    const end = offsets.byteOffsetToStringIndex(span.end);
 
     result += originalText.slice(cursor, start);
 

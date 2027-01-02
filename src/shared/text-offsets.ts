@@ -99,3 +99,86 @@ export function byteOffsetsToStringIndices(
 export function sliceTextByByteOffsets(text: string, start: number, end: number): string {
   return text.slice(byteOffsetToStringIndex(text, start), byteOffsetToStringIndex(text, end));
 }
+
+/** Offset conversions for one text, each matching the helper of the same name. */
+export interface TextOffsetMapper {
+  stringIndexToByteOffset(stringIndex: number): number;
+  byteOffsetToStringIndex(byteOffset: number): number;
+  sliceByByteOffsets(start: number, end: number): string;
+}
+
+/**
+ * Index a text once so that later conversions do not rescan it.
+ *
+ * Building costs O(n); after that `stringIndexToByteOffset` is O(1) and
+ * `byteOffsetToStringIndex` is O(log n), where the helpers above cost O(n) per
+ * call. Results equal theirs for every input, including negative and
+ * out-of-range values, offsets inside a multi-byte character, and lone
+ * surrogates. Use it when the offsets to convert are not sorted; for a sorted
+ * batch `byteOffsetsToStringIndices` needs no table.
+ */
+export function createTextOffsetMapper(text: string): TextOffsetMapper {
+  const length = text.length;
+  // prefixBytes[i] is the UTF-8 length of text.slice(0, i).
+  const prefixBytes = new Uint32Array(length + 1);
+
+  let bytes = 0;
+  for (let i = 0; i < length; i++) {
+    const unit = text.charCodeAt(i);
+    if (unit <= 0x7f) {
+      bytes += 1;
+    } else if (unit <= 0x7ff) {
+      bytes += 2;
+    } else if (
+      unit >= 0xd800 &&
+      unit <= 0xdbff &&
+      i + 1 < length &&
+      text.charCodeAt(i + 1) >= 0xdc00 &&
+      text.charCodeAt(i + 1) <= 0xdfff
+    ) {
+      // A slice ending inside the pair ends in a lone surrogate, which
+      // TextEncoder writes as the three bytes of U+FFFD.
+      prefixBytes[i + 1] = bytes + 3;
+      bytes += 4;
+      i += 1;
+    } else {
+      bytes += 3;
+    }
+    prefixBytes[i + 1] = bytes;
+  }
+  const totalBytes = bytes;
+
+  const stringIndexToByteOffset = (stringIndex: number): number => {
+    if (!(stringIndex > 0)) return 0;
+    if (stringIndex >= length) return totalBytes;
+    return prefixBytes[Math.trunc(stringIndex)];
+  };
+
+  const byteOffsetToStringIndex = (byteOffset: number): number => {
+    if (byteOffset <= 0) return 0;
+    if (!(byteOffset < totalBytes)) return length;
+
+    // First index whose prefix reaches byteOffset.
+    let low = 0;
+    let high = length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (prefixBytes[middle] < byteOffset) low = middle + 1;
+      else high = middle;
+    }
+
+    // Never stop between the two halves of a surrogate pair.
+    const unit = text.charCodeAt(low);
+    const previous = text.charCodeAt(low - 1);
+    return unit >= 0xdc00 && unit <= 0xdfff && previous >= 0xd800 && previous <= 0xdbff
+      ? low + 1
+      : low;
+  };
+
+  return {
+    stringIndexToByteOffset,
+    byteOffsetToStringIndex,
+    sliceByByteOffsets: (start, end) =>
+      text.slice(byteOffsetToStringIndex(start), byteOffsetToStringIndex(end)),
+  };
+}
