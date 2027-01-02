@@ -312,40 +312,51 @@ export async function extractPdfText(
           }
         }
         if (runOcr) {
+          const pageAnnotations = new Map<number, string>(pages.map((p) => [p.number, p.text]));
           const ocrPages: Array<{ number: number; text: string }> = [];
+          let hasOcrText = false;
           let ocrRemaining = MAX_FILE_GUARD_BYTES;
           try {
             for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
               const page = await pdf.getPage(pageNumber);
               const canvas = document.createElement('canvas');
+              let ocrText = '';
               try {
                 const viewport = page.getViewport({ scale: 2 });
                 canvas.width = Math.max(1, Math.floor(viewport.width));
                 canvas.height = Math.max(1, Math.floor(viewport.height));
                 const ctx = canvas.getContext('2d');
-                if (!ctx) continue;
-                // `intent: 'print'` disables pdf.js's `requestAnimationFrame`
-                // scheduler, which never fires in a headless MV3 offscreen document.
-                await page.render({ canvasContext: ctx, viewport, intent: 'print' }).promise;
-                const ocr = await runOcr(canvas);
-                if (!ocr.ok) {
-                  if (ocr.reason === 'ocr-unavailable') break;
-                  if (ocr.reason === 'oversized') return { ok: false, reason: 'oversized' };
-                  continue;
+                if (ctx) {
+                  // `intent: 'print'` disables pdf.js's `requestAnimationFrame`
+                  // scheduler, which never fires in a headless MV3 offscreen document.
+                  await page.render({ canvasContext: ctx, viewport, intent: 'print' }).promise;
+                  const ocr = await runOcr(canvas);
+                  if (ocr.ok) {
+                    ocrText = ocr.text;
+                    hasOcrText = true;
+                  } else if (ocr.reason === 'ocr-unavailable') {
+                    break;
+                  } else if (ocr.reason === 'oversized') {
+                    return { ok: false, reason: 'oversized' };
+                  }
                 }
-                ocrRemaining -= ocr.text.length + 16;
-                if (ocrRemaining < 0) return { ok: false, reason: 'oversized' };
-                ocrPages.push({ number: pageNumber, text: ocr.text });
               } finally {
                 canvas.width = 0;
                 canvas.height = 0;
                 page.cleanup();
               }
+              const annot = pageAnnotations.get(pageNumber) ?? '';
+              const combined = [ocrText, annot].filter((block) => block.length > 0).join('\n\n');
+              if (combined.length > 0) {
+                ocrRemaining -= combined.length + 16;
+                if (ocrRemaining < 0) return { ok: false, reason: 'oversized' };
+                ocrPages.push({ number: pageNumber, text: combined });
+              }
             }
           } finally {
             await session?.terminate();
           }
-          if (ocrPages.length > 0) {
+          if (hasOcrText && ocrPages.length > 0) {
             const sections =
               pdf.numPages <= 1 && ocrPages.length === 1 && extraFields.length === 0
                 ? [ocrPages[0].text]

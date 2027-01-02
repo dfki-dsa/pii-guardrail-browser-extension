@@ -234,7 +234,7 @@ export class ScanningIndicator {
       const part = Math.min(totalWindows, Math.max(1, completedWindows + 1));
       this.progressLabel = `${subject} (part ${part} of ${totalWindows})`;
       if (this.progressBarEl) {
-        const pct = Math.min(100, Math.max(8, Math.round((part / totalWindows) * 100)));
+        const pct = Math.min(100, Math.max(8, Math.round((completedWindows / totalWindows) * 100)));
         this.progressBarEl.setAttribute('data-determinate', 'true');
         this.progressBarEl.style.width = `${pct}%`;
       }

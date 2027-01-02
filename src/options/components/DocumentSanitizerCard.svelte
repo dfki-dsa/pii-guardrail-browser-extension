@@ -113,7 +113,10 @@
 			const prepared = await prepareFile(file);
 			if (runId !== activeRunId) return;
 			if (prepared.kind === 'image') {
-				say(`${file.name} is an image with no readable text.`, 'error');
+				say(
+					`${file.name} could not be read as text (it may have no readable text, exceed 5 MB, or use an unsupported image format).`,
+					'error',
+				);
 				return;
 			}
 			if (prepared.kind === 'unsupported') {
@@ -175,7 +178,7 @@
 					if (totalWindows > 1) {
 						const part = Math.min(totalWindows, completedWindows + 1);
 						progress = `Scanning ${prepared.name} (part ${part} of ${totalWindows})`;
-						progressPercent = Math.min(100, Math.max(8, Math.round((part / totalWindows) * 100)));
+						progressPercent = Math.min(100, Math.max(8, Math.round((completedWindows / totalWindows) * 100)));
 					} else {
 						progress = `Scanning ${prepared.name}`;
 						progressPercent = null;

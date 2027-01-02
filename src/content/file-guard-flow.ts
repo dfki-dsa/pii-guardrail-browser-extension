@@ -237,11 +237,8 @@ export class FileGuardFlow {
     try {
       const totalToRead = Math.min(held.files.length, MAX_FILE_GUARD_FILES);
       for (let order = 0; order < held.files.length; order++) {
+        if (prepareCanceled) break;
         const file = held.files[order];
-        if (prepareCanceled) {
-          outcome.notUploaded.push(file.name);
-          continue;
-        }
         if (order >= MAX_FILE_GUARD_FILES) {
           documents.push({ order, file, reason: 'too-many' });
           continue;
@@ -255,10 +252,7 @@ export class FileGuardFlow {
         } catch {
           prepared = { kind: 'unsupported', reason: 'binary' };
         }
-        if (prepareCanceled) {
-          outcome.notUploaded.push(file.name);
-          continue;
-        }
+        if (prepareCanceled) break;
         if (prepared.kind === 'ready') ready.push({ order, file, prepared: prepared.file });
         else if (prepared.kind === 'image') images.push({ order, file });
         else documents.push({ order, file, reason: prepared.reason });
@@ -267,6 +261,10 @@ export class FileGuardFlow {
       prepareIndicator?.stop();
     }
     if (prepareCanceled) {
+      outcome.notUploaded = [
+        ...(held.containsDirectory ? ['The dropped folder'] : []),
+        ...held.files.map((file) => file.name),
+      ];
       await this.finish(held, outcome);
       return;
     }
