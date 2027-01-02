@@ -5,6 +5,7 @@
 	import {
 		alignSpansToOcrWords,
 		createRuntimeDetect,
+		imageFallbackReasonText,
 		prepareFile,
 		restorePreparedFile,
 		sanitizePreparedFile,
@@ -113,10 +114,7 @@
 			const prepared = await prepareFile(file);
 			if (runId !== activeRunId) return;
 			if (prepared.kind === 'image') {
-				say(
-					`${file.name} could not be read as text (it may have no readable text, exceed 5 MB, or use an unsupported image format).`,
-					'error',
-				);
+				say(`${file.name} cannot be read here: ${imageFallbackReasonText(prepared.reason)}.`, 'error');
 				return;
 			}
 			if (prepared.kind === 'unsupported') {

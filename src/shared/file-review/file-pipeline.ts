@@ -1,6 +1,7 @@
 import { detectionOptionsFromSettings } from '../detection-config';
 import { EntityMap } from '../entity-map';
 import {
+  MAX_IMAGE_GUARD_BYTES,
   classifyUploadFile,
   encodeText,
   extractDocx,
@@ -74,9 +75,16 @@ export interface PreparedFile {
   imageOcr?: ImageOcrState;
 }
 
+export type ImageFallbackReason =
+  | 'empty-image'
+  | 'invalid-image'
+  | 'oversized'
+  | 'ocr-unavailable'
+  | 'unsupported-image';
+
 export type PrepareResult =
   | { kind: 'ready'; file: PreparedFile }
-  | { kind: 'image' }
+  | { kind: 'image'; reason?: ImageFallbackReason }
   | { kind: 'unsupported'; reason: UnsupportedFileReason };
 
 export interface FileLike {
@@ -411,7 +419,7 @@ export async function prepareImageFromBytes(
   ocrImage: ImageOcrFn = createRuntimeImageOcr(),
 ): Promise<PrepareResult> {
   const ocr = await ocrImage(bytes, mimeType);
-  if (!ocr.ok) return { kind: 'image' };
+  if (!ocr.ok) return { kind: 'image', reason: ocr.reason };
 
   const outName = `${splitFilename(file.name).stem}.png`;
   const doc = parseDocument('txt', ocr.text);
@@ -460,8 +468,10 @@ export async function prepareFile(
   // never loaded into memory here.
   const early = classifyUploadFile(file);
   if (early.kind === 'image') {
+    if (file.size > MAX_IMAGE_GUARD_BYTES) return { kind: 'image', reason: 'oversized' };
+    if (file.size <= 0) return { kind: 'image', reason: 'invalid-image' };
     const mimeType = ocrImageMimeType(file);
-    if (!mimeType) return { kind: 'image' };
+    if (!mimeType) return { kind: 'image', reason: 'unsupported-image' };
     const bytes = await readFileBytes(file);
     return prepareImageFromBytes(file, bytes, mimeType, options.ocrImage);
   }
@@ -759,6 +769,24 @@ export function restorePreparedFile(prepared: PreparedFile, vault: IdentityVault
     filename: restoredName,
     restoredSegments: replacements.length + (restoredName !== prepared.name ? 1 : 0),
   };
+}
+
+/** Human wording for why an image could not be OCR-reviewed. */
+export function imageFallbackReasonText(reason?: ImageFallbackReason): string {
+  switch (reason) {
+    case 'oversized':
+      return 'it is larger than 5 MB (resize it and try again)';
+    case 'ocr-unavailable':
+      return 'local OCR models are not available in this build';
+    case 'unsupported-image':
+      return 'this image format is not supported (use PNG, JPEG, WebP, or BMP)';
+    case 'empty-image':
+      return 'it contains no readable text';
+    case 'invalid-image':
+      return 'it could not be read as an image';
+    default:
+      return 'images of this kind cannot be read here';
+  }
 }
 
 /** Human wording for why a file is not reviewed. */

@@ -9,6 +9,7 @@ import { MAX_IMAGE_GUARD_BYTES } from '../../src/shared/file-formats/encoding';
 import {
   alignSpansToOcrWords,
   boxesForSpans,
+  imageFallbackReasonText,
   prepareImageFromBytes,
   redactPreparedImage,
   sanitizePreparedFile,
@@ -201,7 +202,10 @@ describe('ocr-engine (Phase 4a)', () => {
       ok: false,
       reason: 'empty-image',
     }));
-    expect(fallback).toEqual({ kind: 'image' });
+    expect(fallback).toEqual({ kind: 'image', reason: 'empty-image' });
+    expect(imageFallbackReasonText('oversized')).toContain('5 MB');
+    expect(imageFallbackReasonText('ocr-unavailable')).toContain('OCR models');
+    expect(imageFallbackReasonText('empty-image')).toContain('no readable text');
   });
 
   test('alignSpansToOcrWords snaps partial body spans to full OCR word boundaries', async () => {
