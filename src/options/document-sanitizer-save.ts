@@ -15,6 +15,7 @@
 import { EntityMap } from '../shared/entity-map';
 import type { SegmentSpan } from '../shared/file-formats';
 import {
+  redactPreparedImage,
   sanitizePreparedFile,
   type PreparedFile,
   type SanitizedFile,
@@ -81,9 +82,9 @@ export function createSanitizerSaver(deps: SanitizerSaveDeps): SanitizerSaver {
     const token = reviewToken;
     // A second click while the first is still being saved.
     if (destroyed || savingToken === token) return;
-    // A converted document or in-place Office rewrite is worth saving with
-    // nothing replaced (the converted text or metadata-stripped copy is the deliverable).
-    if (spans.length === 0 && !prepared.convertedFrom && !prepared.officeRewrite) {
+    // A converted document, in-place Office rewrite, or OCR image is worth
+    // saving with nothing replaced (converted text or EXIF/metadata-stripped copy).
+    if (spans.length === 0 && !prepared.convertedFrom && !prepared.officeRewrite && !prepared.imageOcr) {
       deps.say('Nothing was selected, so there is nothing to replace.');
       return;
     }
@@ -95,9 +96,30 @@ export function createSanitizerSaver(deps: SanitizerSaveDeps): SanitizerSaver {
     handle?.setBusy(true);
 
     try {
+      // For OCR images, render the redacted PNG before touching the vault or
+      // sessionMap so a render failure or mid-render close leaves no orphaned
+      // filename identities behind.
+      let redactedImage: { bytes: Uint8Array; mimeType: 'image/png'; replacedCount: number } | null = null;
+      if (prepared.imageOcr) {
+        const rendered = await redactPreparedImage(prepared, spans);
+        if (!current()) return;
+        if (!rendered.ok) {
+          deps.say(`${prepared.name} could not be redacted: ${rendered.reason}`, 'error');
+          return;
+        }
+        redactedImage = rendered;
+      }
+
       let rebuilt: Rebuilt;
 
-      if (deps.vaultEnabled() && spans.length > 0) {
+      const needsVault =
+        deps.vaultEnabled() &&
+        (prepared.imageOcr
+          ? prepared.filenameSegmentIndex !== null &&
+            spans.some((span) => span.segmentIndex === prepared.filenameSegmentIndex)
+          : spans.length > 0);
+
+      if (needsVault) {
         // Rebuilt inside the transaction: on the vault as storage holds it,
         // and again on a newer one if another tab saved identities between
         // the read and the write. The placeholders in the file that is
@@ -147,6 +169,16 @@ export function createSanitizerSaver(deps: SanitizerSaveDeps): SanitizerSaver {
       }
 
       sessionMap = rebuilt.entityMap;
+
+      if (redactedImage) {
+        deps.download(new Blob([redactedImage.bytes as BlobPart], { type: redactedImage.mimeType }), rebuilt.filename);
+        deps.closeReview();
+        deps.say(
+          `Saved ${rebuilt.filename} with ${redactedImage.replacedCount} ${redactedImage.replacedCount === 1 ? 'item' : 'items'} covered (EXIF metadata removed).`,
+        );
+        return;
+      }
+
       deps.download(new Blob([rebuilt.bytes as BlobPart], { type: prepared.mimeType }), rebuilt.filename);
       deps.closeReview();
       const from = prepared.convertedFrom ? `, converted from ${prepared.convertedFrom.sourceName}` : '';

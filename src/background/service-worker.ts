@@ -364,7 +364,7 @@ async function recordSupportedPageActivity(
  * get a pong (or give up after ~1s — at which point any forwarded call will
  * surface its own error).
  */
-async function waitForOffscreenReady(attempts = 20, delayMs = 50): Promise<void> {
+async function waitForOffscreenReady(attempts = 100, delayMs = 50): Promise<void> {
   for (let i = 0; i < attempts; i++) {
     try {
       const pong = await chrome.runtime.sendMessage({ type: "OFFSCREEN_PING" });
@@ -377,6 +377,8 @@ async function waitForOffscreenReady(attempts = 20, delayMs = 50): Promise<void>
     }
     await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
+  invalidateOffscreenReady();
+  throw new Error("Timed out waiting for offscreen document");
 }
 
 /**
@@ -438,6 +440,8 @@ function isBackgroundRequest(message: Message): boolean {
   return message.type === "DETECT_PII"
     || message.type === "CANCEL_DETECTION"
     || message.type === "EXTRACT_PDF_TEXT"
+    || message.type === "OCR_IMAGE"
+    || message.type === "REDACT_IMAGE"
     || message.type === "GET_NER_STATUS"
     || message.type === "OPEN_OPTIONS_PAGE"
     || message.type === "GET_SYSTEM_COMPATIBILITY_STATUS"
@@ -501,12 +505,44 @@ async function handleMessage(
 
     case "EXTRACT_PDF_TEXT": {
       try {
-        const response = await withOffscreenOperation(() => chrome.runtime.sendMessage(message));
+        const response = await withOffscreenOperation(() =>
+          chrome.runtime.sendMessage({ ...message, __toOffscreen: true }),
+        );
         sendResponse(response);
       } catch {
         sendResponse({
           type: "PDF_TEXT_RESULT",
           payload: { ok: false, reason: "invalid-pdf" },
+        });
+      }
+      break;
+    }
+
+    case "OCR_IMAGE": {
+      try {
+        const response = await withOffscreenOperation(() =>
+          chrome.runtime.sendMessage({ ...message, __toOffscreen: true }),
+        );
+        sendResponse(response);
+      } catch {
+        sendResponse({
+          type: "OCR_IMAGE_RESULT",
+          payload: { ok: false, reason: "ocr-unavailable" },
+        });
+      }
+      break;
+    }
+
+    case "REDACT_IMAGE": {
+      try {
+        const response = await withOffscreenOperation(() =>
+          chrome.runtime.sendMessage({ ...message, __toOffscreen: true }),
+        );
+        sendResponse(response);
+      } catch {
+        sendResponse({
+          type: "REDACT_IMAGE_RESULT",
+          payload: { ok: false, reason: "invalid-image" },
         });
       }
       break;

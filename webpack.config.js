@@ -8,6 +8,8 @@ const {
   getNerAssetCopyPatterns,
 } = require('./scripts/extension-packaging');
 const { renderTermsHtml } = require('./scripts/terms-html');
+const { stripTesseractRemoteDefaults } = require('./scripts/strip-tesseract-remote-defaults-loader');
+const { OCR_ASSETS } = require('./scripts/prepare-ocr-assets');
 
 class TermsHtmlPlugin {
   constructor(options = {}) {
@@ -36,6 +38,8 @@ class TermsHtmlPlugin {
 module.exports = (_env = {}) => {
   const requirePreparedModel =
     process.env.NER_MODEL_ASSETS_REQUIRED === '1' || _env.requireNerModelAssets === true;
+  const requirePreparedOcr =
+    process.env.OCR_MODEL_ASSETS_REQUIRED === '1' || _env.requireOcrModelAssets === true;
 
   return {
     entry: {
@@ -87,6 +91,13 @@ module.exports = (_env = {}) => {
           test: /transformers\.web(\.min)?\.js$/,
           include: path.resolve(__dirname, 'node_modules/@huggingface/transformers'),
           use: path.resolve(__dirname, 'scripts/strip-remote-defaults-loader.js'),
+        },
+        {
+          // Strip tesseract.js's unused jsDelivr CDN fallback strings.
+          // ocr-engine.ts always passes local chrome.runtime.getURL(...) paths.
+          test: /\.m?js$/,
+          include: path.resolve(__dirname, 'node_modules/tesseract.js'),
+          use: path.resolve(__dirname, 'scripts/strip-tesseract-remote-defaults-loader.js'),
         },
         {
           test: /\.svelte$/,
@@ -164,6 +175,20 @@ module.exports = (_env = {}) => {
             from: 'node_modules/pdfjs-dist/cmaps',
             to: 'vendor/pdfjs/cmaps',
           },
+          {
+            from: 'node_modules/tesseract.js/dist/worker.min.js',
+            to: 'vendor/tesseract/worker.min.js',
+            transform: (content) => Buffer.from(stripTesseractRemoteDefaults(content.toString('utf8')), 'utf8'),
+          },
+          {
+            from: 'node_modules/tesseract.js-core/tesseract-core-simd-lstm.wasm.js',
+            to: 'vendor/tesseract/tesseract-core-simd-lstm.wasm.js',
+          },
+          ...OCR_ASSETS.map((asset) => ({
+            from: path.join('generated', 'models', 'ocr', asset.name),
+            to: 'models/ocr/[name][ext]',
+            noErrorOnMissing: !requirePreparedOcr,
+          })),
           ...getNerAssetCopyPatterns(__dirname),
         ],
       }),

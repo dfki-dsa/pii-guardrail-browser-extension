@@ -1,16 +1,19 @@
 import { detectionOptionsFromSettings } from '../detection-config';
 import { EntityMap } from '../entity-map';
 import {
+  MAX_IMAGE_GUARD_BYTES,
   classifyUploadFile,
   encodeText,
   extractDocx,
   extractXlsx,
+  ocrImageMimeType,
   parseDocument,
   prepareDocxRewrite,
   prepareXlsxRewrite,
   rebuildDocument,
   sanitizeDocument,
   sanitizeFilenamePart,
+  sanitizeFilenameSpans,
   sanitizeOfficePlan,
   scanSegmentsFor,
   splitFilename,
@@ -34,14 +37,26 @@ import type {
   DetectPiiRequest,
   DetectionCanceledResponse,
   ExtractPdfTextRequest,
+  OcrBoxMessage,
+  OcrImageRequest,
+  OcrImageResultResponse,
+  OcrWordMessage,
   PdfTextResultResponse,
   PiiResultResponse,
+  RedactImageRequest,
+  RedactImageResultResponse,
   Settings,
 } from '../message-types';
 import { resolveText } from '../placeholder-resolver';
 import type { StoredEntityMap } from '../storage';
 
-/** A supported text file, decoded and parsed, ready to scan. */
+export interface ImageOcrState {
+  originalBytes: Uint8Array;
+  mimeType: string;
+  words: OcrWordMessage[];
+}
+
+/** A supported text, Office, PDF, or OCR-scanned image file, ready to scan. */
 export interface PreparedFile {
   name: string;
   mimeType: string;
@@ -56,11 +71,20 @@ export interface PreparedFile {
   convertedFrom?: { sourceFormat: ConvertedSourceFormat; sourceName: string };
   /** Set when an allowlisted Office document is being rewritten in place (Phase 2b). */
   officeRewrite?: OfficeRewritePlan;
+  /** Set when a raster image was OCR-scanned for pixel-box redaction (Phase 4a). */
+  imageOcr?: ImageOcrState;
 }
+
+export type ImageFallbackReason =
+  | 'empty-image'
+  | 'invalid-image'
+  | 'oversized'
+  | 'ocr-unavailable'
+  | 'unsupported-image';
 
 export type PrepareResult =
   | { kind: 'ready'; file: PreparedFile }
-  | { kind: 'image' }
+  | { kind: 'image'; reason?: ImageFallbackReason }
   | { kind: 'unsupported'; reason: UnsupportedFileReason };
 
 export interface FileLike {
@@ -237,14 +261,220 @@ export async function preparePdfFromBytes(
   };
 }
 
+export type ImageOcrFn = (bytes: Uint8Array, mimeType: string) => Promise<OcrImageResultResponse['payload']>;
+export type ImageRedactFn = (
+  bytes: Uint8Array,
+  mimeType: string,
+  boxes: readonly OcrBoxMessage[],
+) => Promise<{ ok: true; bytes: Uint8Array; mimeType: 'image/png' } | { ok: false; reason: 'invalid-image' }>;
+
+export function decodeBase64Bytes(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+/** Send image bytes to the offscreen document for local offline OCR. */
+export function createRuntimeImageOcr(): ImageOcrFn {
+  return async (bytes, mimeType) => {
+    try {
+      const request: OcrImageRequest = {
+        type: 'OCR_IMAGE',
+        payload: { bytesBase64: encodeBase64Bytes(bytes), mimeType },
+      };
+      const response = (await chrome.runtime.sendMessage(request)) as OcrImageResultResponse | undefined;
+      if (!response || response.type !== 'OCR_IMAGE_RESULT' || !response.payload) {
+        return { ok: false, reason: 'ocr-unavailable' };
+      }
+      return response.payload;
+    } catch {
+      return { ok: false, reason: 'ocr-unavailable' };
+    }
+  };
+}
+
+/** Send image bytes + redaction boxes to the offscreen document for canvas pixel-redaction. */
+export function createRuntimeImageRedactor(): ImageRedactFn {
+  return async (bytes, mimeType, boxes) => {
+    try {
+      const request: RedactImageRequest = {
+        type: 'REDACT_IMAGE',
+        payload: { bytesBase64: encodeBase64Bytes(bytes), mimeType, boxes: [...boxes] },
+      };
+      const response = (await chrome.runtime.sendMessage(request)) as RedactImageResultResponse | undefined;
+      if (!response || response.type !== 'REDACT_IMAGE_RESULT' || !response.payload || !response.payload.ok) {
+        return { ok: false, reason: 'invalid-image' };
+      }
+      return {
+        ok: true,
+        bytes: decodeBase64Bytes(response.payload.bytesBase64),
+        mimeType: response.payload.mimeType,
+      };
+    } catch {
+      return { ok: false, reason: 'invalid-image' };
+    }
+  };
+}
+
+/**
+ * Snap detected body spans on an OCR image to the full OCR word boundaries
+ * that `boxesForSpans` will actually black out, and merge any newly-overlapping
+ * body spans. This keeps the review UI 1-to-1 with the redacted PNG even when
+ * OCR misreads a single character inside an email or identifier.
+ */
+export function alignSpansToOcrWords(
+  prepared: PreparedFile,
+  spans: readonly SegmentSpan[],
+): SegmentSpan[] {
+  if (!prepared.imageOcr || spans.length === 0) return [...spans];
+  const words = prepared.imageOcr.words;
+  if (words.length === 0) return [...spans];
+
+  const filenameIdx = prepared.filenameSegmentIndex;
+  const filenameSpans: SegmentSpan[] = [];
+  const expandedBody: SegmentSpan[] = [];
+
+  for (const span of spans) {
+    if (span.segmentIndex === filenameIdx) {
+      filenameSpans.push(span);
+      continue;
+    }
+    const segment = prepared.segments[span.segmentIndex];
+    if (!segment) {
+      expandedBody.push(span);
+      continue;
+    }
+    let startChar = span.startChar;
+    let endChar = span.endChar;
+    for (const word of words) {
+      if (span.startChar < word.end && span.endChar > word.start) {
+        if (word.start < startChar) startChar = word.start;
+        if (word.end > endChar) endChar = word.end;
+      }
+    }
+    if (startChar !== span.startChar || endChar !== span.endChar) {
+      expandedBody.push({
+        ...span,
+        startChar,
+        endChar,
+        text: segment.value.slice(startChar, endChar),
+      });
+    } else {
+      expandedBody.push(span);
+    }
+  }
+
+  expandedBody.sort((a, b) => a.segmentIndex - b.segmentIndex || a.startChar - b.startChar || b.score - a.score);
+  const mergedBody: SegmentSpan[] = [];
+  for (const span of expandedBody) {
+    const prev = mergedBody[mergedBody.length - 1];
+    if (prev && prev.segmentIndex === span.segmentIndex && span.startChar < prev.endChar) {
+      const endChar = Math.max(prev.endChar, span.endChar);
+      const winner = span.score > prev.score ? span : prev;
+      const segment = prepared.segments[prev.segmentIndex];
+      mergedBody[mergedBody.length - 1] = {
+        ...winner,
+        startChar: prev.startChar,
+        endChar,
+        text: segment ? segment.value.slice(prev.startChar, endChar) : winner.text,
+        selectedByDefault: prev.selectedByDefault || span.selectedByDefault,
+      };
+    } else {
+      mergedBody.push(span);
+    }
+  }
+
+  return [...mergedBody, ...filenameSpans];
+}
+
+/** Map approved PII spans in OCR text to the pixel bounding boxes of overlapping OCR words. */
+export function boxesForSpans(
+  words: readonly OcrWordMessage[],
+  spans: readonly SegmentSpan[],
+  filenameSegmentIndex: number | null = null,
+): OcrBoxMessage[] {
+  const boxes: OcrBoxMessage[] = [];
+  for (const word of words) {
+    const hit = spans.some(
+      (span) =>
+        span.segmentIndex !== filenameSegmentIndex &&
+        span.startChar < word.end &&
+        span.endChar > word.start,
+    );
+    if (hit) boxes.push(word.bbox);
+  }
+  return boxes;
+}
+
+/**
+ * OCR a raster image locally and prepare its text for review. If OCR finds no
+ * readable text or OCR assets are unavailable, returns `{ kind: 'image' }` so
+ * the caller's existing image prompt handles it (never claiming it is clean).
+ */
+export async function prepareImageFromBytes(
+  file: FileLike,
+  bytes: Uint8Array,
+  mimeType: string,
+  ocrImage: ImageOcrFn = createRuntimeImageOcr(),
+): Promise<PrepareResult> {
+  const ocr = await ocrImage(bytes, mimeType);
+  if (!ocr.ok) return { kind: 'image', reason: ocr.reason };
+
+  const outName = `${splitFilename(file.name).stem}.png`;
+  const doc = parseDocument('txt', ocr.text);
+  const { segments, filenameSegmentIndex } = scanSegmentsFor(doc, outName);
+  return {
+    kind: 'ready',
+    file: {
+      name: outName,
+      mimeType: 'image/png',
+      lastModified: file.lastModified,
+      format: 'txt',
+      decoded: { kind: 'text', text: ocr.text, encoding: 'utf-8', bom: new Uint8Array(0) },
+      doc,
+      segments,
+      filenameSegmentIndex,
+      imageOcr: { originalBytes: bytes, mimeType, words: ocr.words },
+    },
+  };
+}
+
+/** Render a redacted PNG (solid boxes over approved OCR words, EXIF stripped). */
+export async function redactPreparedImage(
+  prepared: PreparedFile,
+  approvedSpans: readonly SegmentSpan[],
+  redactImage: ImageRedactFn = createRuntimeImageRedactor(),
+  outputFilename?: string,
+): Promise<{ ok: true; bytes: Uint8Array; filename: string; mimeType: 'image/png'; replacedCount: number } | { ok: false; reason: string }> {
+  if (!prepared.imageOcr) return { ok: false, reason: 'Not an OCR image.' };
+  const boxes = boxesForSpans(prepared.imageOcr.words, approvedSpans, prepared.filenameSegmentIndex);
+  const result = await redactImage(prepared.imageOcr.originalBytes, prepared.imageOcr.mimeType, boxes);
+  if (!result.ok) return { ok: false, reason: 'The image could not be redacted.' };
+  return {
+    ok: true,
+    bytes: result.bytes,
+    filename: outputFilename ?? prepared.name,
+    mimeType: 'image/png',
+    replacedCount: approvedSpans.length,
+  };
+}
+
 export async function prepareFile(
   file: File,
-  options: { extractPdf?: PdfExtractFn } = {},
+  options: { extractPdf?: PdfExtractFn; ocrImage?: ImageOcrFn } = {},
 ): Promise<PrepareResult> {
-  // Decide by name and size before reading: an image or an oversized file is
+  // Decide by name and size before reading: an oversized or unsupported file is
   // never loaded into memory here.
   const early = classifyUploadFile(file);
-  if (early.kind === 'image') return { kind: 'image' };
+  if (early.kind === 'image') {
+    if (file.size > MAX_IMAGE_GUARD_BYTES) return { kind: 'image', reason: 'oversized' };
+    if (file.size <= 0) return { kind: 'image', reason: 'invalid-image' };
+    const mimeType = ocrImageMimeType(file);
+    if (!mimeType) return { kind: 'image', reason: 'unsupported-image' };
+    const bytes = await readFileBytes(file);
+    return prepareImageFromBytes(file, bytes, mimeType, options.ocrImage);
+  }
   if (early.kind === 'unsupported') return early;
   const bytes = await readFileBytes(file);
   if (early.kind === 'office') return prepareOfficeFromBytes(file, early.officeFormat, bytes);
@@ -349,6 +579,34 @@ export function sanitizePreparedFile(
 ): SanitizedFile {
   const vault = context.vault ? cloneVault(context.vault) : undefined;
   const entityMap = new EntityMap(context.entityMap?.toStored());
+
+  if (prepared.imageOcr) {
+    // Pixel-redacted images paint solid boxes over body text (no body tokens
+    // added to the vault), while any approved spans in the filename stem are
+    // still replaced normally so the output filename is sanitized too.
+    const filenameSpans =
+      prepared.filenameSegmentIndex === null
+        ? []
+        : approvedSpans.filter((span) => span.segmentIndex === prepared.filenameSegmentIndex);
+    const nameResult = sanitizeFilenameSpans(prepared.segments, filenameSpans, {
+      filename: prepared.name,
+      entityMap,
+      ...(vault ? { vault: { data: vault, defaultMode: context.defaultMode } } : {}),
+    });
+    return {
+      ok: true,
+      text: '',
+      bytes: new Uint8Array(0),
+      filename: nameResult.filename,
+      ...(vault ? { vault } : {}),
+      entityMap: nameResult.entityMap,
+      recordsCreated: nameResult.recordsCreated,
+      typeChanged: [],
+      formulaGuarded: [],
+      replacedCount: approvedSpans.length,
+      tokens: nameResult.tokens,
+    };
+  }
 
   if (prepared.officeRewrite) {
     const result = sanitizeOfficePlan(prepared.officeRewrite, prepared.segments, approvedSpans, {
@@ -513,6 +771,24 @@ export function restorePreparedFile(prepared: PreparedFile, vault: IdentityVault
   };
 }
 
+/** Human wording for why an image could not be OCR-reviewed. */
+export function imageFallbackReasonText(reason?: ImageFallbackReason): string {
+  switch (reason) {
+    case 'oversized':
+      return 'it is larger than 5 MB (resize it and try again)';
+    case 'ocr-unavailable':
+      return 'local OCR models are not available in this build';
+    case 'unsupported-image':
+      return 'this image format is not supported (use PNG, JPEG, WebP, or BMP)';
+    case 'empty-image':
+      return 'it contains no readable text';
+    case 'invalid-image':
+      return 'it could not be read as an image';
+    default:
+      return 'images of this kind cannot be read here';
+  }
+}
+
 /** Human wording for why a file is not reviewed. */
 export function unsupportedReasonText(reason: UnsupportedFileReason | 'directory' | 'too-many'): string {
   switch (reason) {
@@ -531,7 +807,7 @@ export function unsupportedReasonText(reason: UnsupportedFileReason | 'directory
     case 'invalid-pdf':
       return 'it could not be read as a PDF';
     case 'empty-pdf':
-      return 'it contains no readable text layer (scanned PDFs are not reviewed yet)';
+      return 'it contains no readable text';
     case 'directory':
       return 'folders are not reviewed';
     case 'too-many':

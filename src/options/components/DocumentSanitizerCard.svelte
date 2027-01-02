@@ -3,7 +3,9 @@
 	import { get, type Writable } from 'svelte/store';
 	import { scanDocument, splitFilename } from '../../shared/file-formats';
 	import {
+		alignSpansToOcrWords,
 		createRuntimeDetect,
+		imageFallbackReasonText,
 		prepareFile,
 		restorePreparedFile,
 		sanitizePreparedFile,
@@ -38,6 +40,7 @@
 	let mode = $state<Mode>('sanitize');
 	let phase = $state<Phase>('idle');
 	let progress = $state('');
+	let progressPercent = $state<number | null>(null);
 	let message = $state('');
 	let messageTone = $state<'info' | 'error'>('info');
 	let dragOver = $state(false);
@@ -48,6 +51,7 @@
 
 	let review: FileReviewHandle | null = null;
 	let scanAbort: AbortController | null = null;
+	let activeRunId = 0;
 
 	function say(text: string, tone: 'info' | 'error' = 'info'): void {
 		message = text;
@@ -75,10 +79,18 @@
 	});
 
 	function cancelScan(): void {
+		activeRunId += 1;
 		scanAbort?.abort();
+		if (phase === 'working') {
+			phase = 'idle';
+			progress = '';
+			progressPercent = null;
+			say('Scan canceled.');
+		}
 	}
 
 	onDestroy(() => {
+		activeRunId += 1;
 		saver.destroy();
 		scanAbort?.abort();
 		review?.destroy();
@@ -94,12 +106,15 @@
 			return;
 		}
 
+		const runId = ++activeRunId;
 		phase = 'working';
 		progress = `Reading ${file.name}`;
+		progressPercent = null;
 		try {
 			const prepared = await prepareFile(file);
+			if (runId !== activeRunId) return;
 			if (prepared.kind === 'image') {
-				say(`${file.name} is an image. Images are not read.`, 'error');
+				say(`${file.name} cannot be read here: ${imageFallbackReasonText(prepared.reason)}.`, 'error');
 				return;
 			}
 			if (prepared.kind === 'unsupported') {
@@ -110,13 +125,17 @@
 				restore(prepared.file);
 				return;
 			}
-			await scanAndReview(prepared.file, current);
+			await scanAndReview(prepared.file, current, runId);
 		} catch (error) {
+			if (runId !== activeRunId) return;
 			say(`${file.name} could not be processed: ${error instanceof Error ? error.message : String(error)}`, 'error');
 		} finally {
-			if (phase === 'working') phase = 'idle';
-			progress = '';
-			scanAbort = null;
+			if (runId === activeRunId) {
+				if (phase === 'working') phase = 'idle';
+				progress = '';
+				progressPercent = null;
+				scanAbort = null;
+			}
 		}
 	}
 
@@ -125,8 +144,8 @@
 			say('Restoring needs the identity vault, and cross-session memory is off.', 'error');
 			return;
 		}
-		if (prepared.convertedFrom || prepared.officeRewrite) {
-			say('Restore works on sanitized text files (.txt, .md, .csv, .json), not Office or PDF documents.', 'error');
+		if (prepared.convertedFrom || prepared.officeRewrite || prepared.imageOcr) {
+			say('Restore works on sanitized text files (.txt, .md, .csv, .json), not Office, PDF, or image files.', 'error');
 			return;
 		}
 		const restored = restorePreparedFile(prepared, get(vaultData));
@@ -144,7 +163,7 @@
 		say(`Saved ${name} with the original values put back. It contains personal data again.`);
 	}
 
-	async function scanAndReview(prepared: PreparedFile, current: Settings): Promise<void> {
+	async function scanAndReview(prepared: PreparedFile, current: Settings, runId: number): Promise<void> {
 		scanAbort = new AbortController();
 		const scanned = await scanDocument(
 			{ segments: prepared.segments, format: prepared.format },
@@ -153,15 +172,20 @@
 				settings: current,
 				signal: scanAbort.signal,
 				onProgress: ({ completedWindows, totalWindows }) => {
-					progress =
-						totalWindows > 1
-							? `Scanning ${prepared.name} (part ${Math.min(totalWindows, completedWindows + 1)} of ${totalWindows})`
-							: `Scanning ${prepared.name}`;
+					if (runId !== activeRunId) return;
+					if (totalWindows > 1) {
+						const part = Math.min(totalWindows, completedWindows + 1);
+						progress = `Scanning ${prepared.name} (part ${part} of ${totalWindows})`;
+						progressPercent = Math.min(100, Math.max(8, Math.round((completedWindows / totalWindows) * 100)));
+					} else {
+						progress = `Scanning ${prepared.name}`;
+						progressPercent = null;
+					}
 				},
 			},
 		);
 
-		if (scanned.status === 'canceled') {
+		if (runId !== activeRunId || scanned.status === 'canceled') {
 			say('Scan canceled.');
 			return;
 		}
@@ -171,6 +195,8 @@
 			return;
 		}
 		if (!reviewHost) return;
+
+		const reviewSpans = alignSpansToOcrWords(prepared, scanned.spans);
 
 		const context = () => ({
 			...(vaultOn ? { vault: get(vaultData) } : {}),
@@ -195,9 +221,10 @@
 				...(prepared.doc.fallbackReason ? { fallbackReason: prepared.doc.fallbackReason } : {}),
 				...(prepared.convertedFrom ? { convertedFrom: prepared.convertedFrom } : {}),
 				...(prepared.officeRewrite ? { rewrittenInPlace: prepared.officeRewrite.sourceFormat } : {}),
+				...(prepared.imageOcr ? { imageOcr: true } : {}),
 				nerParticipated: scanned.nerParticipated,
 				segments: prepared.segments,
-				spans: scanned.spans,
+				spans: reviewSpans,
 				replacementMode: current.defaultReplacementMode,
 				vaultEnabled: vaultOn,
 			},
@@ -285,17 +312,25 @@
 				bind:this={fileInput}
 				id="pg-sanitizer-file"
 				type="file"
-				accept={mode === 'restore' ? '.txt,.md,.csv,.json' : '.txt,.md,.csv,.json,.docx,.xlsx,.pdf'}
+				accept={mode === 'restore' ? '.txt,.md,.csv,.json' : '.txt,.md,.csv,.json,.docx,.xlsx,.pdf,.png,.jpg,.jpeg,.webp,.bmp'}
 				hidden
 				onchange={onPicked}
 			/>
 		</div>
 
 		{#if phase === 'working'}
-			<p class="status" role="status">
-				{progress}…
-				<button type="button" class="link" onclick={cancelScan}>Cancel</button>
-			</p>
+			<div class="progress-wrap" role="status">
+				<div class="progress-row">
+					<span>{progress}…</span>
+					<button type="button" class="link" onclick={cancelScan}>Cancel</button>
+				</div>
+				<div class="progress-track" aria-hidden="true">
+					<div
+						class={['progress-bar', progressPercent === null && 'indeterminate']}
+						style={progressPercent !== null ? `width: ${progressPercent}%` : undefined}
+					></div>
+				</div>
+			</div>
 		{/if}
 		{#if message}
 			<p class={['status', messageTone === 'error' && 'error']} role="status">{message}</p>
@@ -346,6 +381,15 @@
 	.pick:disabled { opacity: 0.5; cursor: not-allowed; }
 	.status { margin: 10px 0 0; font-size: 13px; }
 	.status.error { color: #991b1b; }
+	.progress-wrap { margin: 10px 0 0; font-size: 13px; }
+	.progress-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+	.progress-track { height: 4px; border-radius: 999px; background: rgb(148 163 184 / 24%); overflow: hidden; }
+	.progress-bar { height: 100%; border-radius: 999px; background: var(--color-accent); transition: width 180ms ease-out; }
+	.progress-bar.indeterminate { width: 35%; animation: pg-sanitizer-progress 1.2s ease-in-out infinite; }
+	@keyframes pg-sanitizer-progress {
+		0% { transform: translateX(-110%); }
+		100% { transform: translateX(320%); }
+	}
 	.link { border: 0; background: transparent; color: var(--color-accent); font-size: 12px; cursor: pointer; }
 	.review { display: none; margin-top: 12px; border: var(--border-hairline); border-radius: var(--radius-md); overflow: hidden; }
 	.review.open { display: block; }
