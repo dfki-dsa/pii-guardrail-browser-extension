@@ -1,7 +1,7 @@
 const { spawnSync } = require('node:child_process');
 const path = require('node:path');
 
-const PROVIDERS = new Set(['chatgpt', 'claude', 'gemini']);
+const PROVIDERS = new Set(['chatgpt', 'claude', 'gemini', 'perplexity']);
 // Claude is only run on request: its signed-out surface sits behind a Cloudflare bot check.
 const DEFAULT_PROVIDERS = ['chatgpt', 'gemini'];
 
@@ -10,7 +10,7 @@ function usage() {
     'Usage: npm run test:e2e:live -- [options]',
     '',
     'Options:',
-    '  --provider <name>       Run chatgpt, claude, or gemini (repeatable; default: chatgpt, gemini)',
+    '  --provider <name>       Run chatgpt, claude, gemini, or perplexity (repeatable; default: chatgpt, gemini)',
     '  --headless              Diagnostic headless run (not authoritative)',
     '  --deep-diagnostics      Include page snapshots and sources in failure traces',
     '  --skip-build            Reuse dist/ (not authoritative)',

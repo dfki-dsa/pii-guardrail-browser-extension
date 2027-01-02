@@ -1,0 +1,44 @@
+<div class="app">
+  <main>
+    <!-- assistant turn -->
+    <div data-message-author-role="user" data-message-version="0">
+      <div class="ms-auto flex w-fit flex-col">
+        <div dir="auto" class="flex flex-col gap-1 w-full break-words">
+          <div class="select-none">
+            <div class="rich-text-editor ProseMirror" contenteditable="false" translate="no">
+              <p>A synthetic question.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div data-message-author-role="assistant" data-message-version="0">
+      <div dir="auto" class="flex flex-col gap-1 w-full break-words">
+        <div dir="auto" data-message-part-type="answer" data-testid="text-message-part">
+          <div class="contents">
+            <div dir="auto" class="markdown-container-style">
+              <p>A synthetic reply mentioning [PERSON_1].</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <!-- composer -->
+    <form>
+      <div class="flex @container/chat-input-row items-center gap-1">
+        <div data-composer-editor="true">
+          <div class="caret-brand-500 cursor-text break-words select-text">
+            <div
+              class="rich-text-editor ProseMirror"
+              contenteditable="true"
+              translate="no"
+              data-placeholder="Ask anything"><p><br></p></div>
+          </div>
+        </div>
+      </div>
+      <!-- upload control: synthetic. No file input was on the live page
+           after one plain question; this pins the hint's logic only. -->
+      <input type="file" multiple hidden data-pg-fixture="file-input">
+    </form>
+  </main>
+</div>

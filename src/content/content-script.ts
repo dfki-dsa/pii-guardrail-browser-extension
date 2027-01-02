@@ -12,6 +12,9 @@ import { ChatGptAdapter } from './site-adapters/chatgpt-adapter';
 import { ClaudeAdapter } from './site-adapters/claude-adapter';
 import { GeminiAdapter } from './site-adapters/gemini-adapter';
 import { GenericAdapter } from './site-adapters/generic-adapter';
+import { M365CopilotAdapter } from './site-adapters/m365-copilot-adapter';
+import { MistralAdapter } from './site-adapters/mistral-adapter';
+import { PerplexityAdapter } from './site-adapters/perplexity-adapter';
 import { PasteInterceptor, type ComposerMatch } from './paste-interceptor';
 import { decidePasteOwner, describePaste } from './paste-coordinator';
 import { FileUploadInterceptor } from './file-upload-interceptor';
@@ -110,6 +113,16 @@ function selectAdapter(): SiteAdapter {
   }
   if (host.includes('gemini.google.com')) {
     return new GeminiAdapter();
+  }
+  // Newer sites match their host exactly.
+  if (host === 'copilot.cloud.microsoft') {
+    return new M365CopilotAdapter();
+  }
+  if (host === 'www.perplexity.ai') {
+    return new PerplexityAdapter();
+  }
+  if (host === 'chat.mistral.ai') {
+    return new MistralAdapter();
   }
   return new GenericAdapter();
 }

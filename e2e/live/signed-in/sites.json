@@ -1,0 +1,8 @@
+[
+  { "id": "chatgpt", "label": "ChatGPT", "url": "https://chatgpt.com/" },
+  { "id": "claude", "label": "Claude", "url": "https://claude.ai/new" },
+  { "id": "gemini", "label": "Gemini", "url": "https://gemini.google.com/app" },
+  { "id": "copilot", "label": "Microsoft Copilot", "url": "https://copilot.cloud.microsoft/", "signedOutMarker": "#unauth-prompt-input" },
+  { "id": "perplexity", "label": "Perplexity", "url": "https://www.perplexity.ai/" },
+  { "id": "mistral", "label": "Mistral", "url": "https://chat.mistral.ai/" }
+]

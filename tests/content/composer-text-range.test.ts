@@ -13,7 +13,7 @@ import {
   stripIgnorable,
   trimIgnorable,
 } from '../../src/content/composer-text-range';
-import { replaceTextCompat } from '../../src/content/site-adapters/adapter-interface';
+import { insertTextCompat, replaceTextCompat } from '../../src/content/site-adapters/adapter-interface';
 
 const INSERTED = 'Hello [PERSON_1],\n\nplease call [PHONE_1] before Friday.\nThanks';
 const ORIGINAL = 'Hello Jane Doe,\n\nplease call 0431 555 0199 before Friday.\nThanks';
@@ -275,43 +275,103 @@ describe('readComposerText', () => {
   });
 });
 
+describe('inserting into a Lexical editor', () => {
+  const original = (globalThis as { DataTransfer?: unknown }).DataTransfer;
+  let execCommand: jest.Mock;
+  const previous = document.execCommand;
+
+  beforeEach(() => {
+    (globalThis as { DataTransfer?: unknown }).DataTransfer = class { setData(): void {} };
+    execCommand = jest.fn(() => true);
+    document.execCommand = execCommand;
+  });
+  afterEach(() => {
+    (globalThis as { DataTransfer?: unknown }).DataTransfer = original;
+    document.execCommand = previous;
+  });
+
+  it('hands the text over as an input event, once, when the editor takes it', () => {
+    const el = richComposer('<p><br></p>');
+    el.setAttribute('data-lexical-editor', 'true');
+    const types: string[] = [];
+    el.addEventListener('beforeinput', (event) => {
+      types.push((event as InputEvent).inputType);
+      event.preventDefault();
+    });
+
+    insertTextCompat(el, 'One\ntwo');
+
+    expect(types).toEqual(['insertReplacementText']);
+    expect(execCommand).not.toHaveBeenCalled();
+  });
+
+  it('falls back to execCommand when the editor does not take the event', () => {
+    const el = richComposer('<p><br></p>');
+    el.setAttribute('data-lexical-editor', 'true');
+
+    insertTextCompat(el, 'One');
+
+    expect(execCommand).toHaveBeenCalledWith('insertText', false, 'One');
+  });
+
+  it('leaves other editors to execCommand', () => {
+    const el = richComposer('<p><br></p>');
+    const seen = jest.fn();
+    el.addEventListener('beforeinput', seen);
+
+    insertTextCompat(el, 'One');
+
+    expect(seen).not.toHaveBeenCalled();
+    expect(execCommand).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('replaceTextCompat', () => {
-  it('swaps the inserted text in a textarea and keeps what surrounds it', () => {
+  it('swaps the inserted text in a textarea and keeps what surrounds it', async () => {
     const textarea = document.createElement('textarea');
     document.body.append(textarea);
     textarea.value = `Intro. ${INSERTED} Outro.`;
 
-    expect(replaceTextCompat(textarea, INSERTED, ORIGINAL)).toBe(true);
+    await expect(replaceTextCompat(textarea, INSERTED, ORIGINAL)).resolves.toBe(true);
     expect(textarea.value).toBe(`Intro. ${ORIGINAL} Outro.`);
   });
 
-  it('changes nothing in a textarea when the inserted text was edited', () => {
+  it('changes nothing in a textarea when the inserted text was edited', async () => {
     const textarea = document.createElement('textarea');
     document.body.append(textarea);
     textarea.value = 'Hello [PERSON_1], I rewrote the rest.';
 
-    expect(replaceTextCompat(textarea, INSERTED, ORIGINAL)).toBe(false);
+    await expect(replaceTextCompat(textarea, INSERTED, ORIGINAL)).resolves.toBe(false);
     expect(textarea.value).toBe('Hello [PERSON_1], I rewrote the rest.');
   });
 
-  it('swaps the inserted text in a rich editor and keeps what surrounds it', () => {
+  it('swaps the inserted text in a rich editor and keeps what surrounds it', async () => {
     const el = richComposer('<p>Intro.</p><p>Hello [PERSON_1], call [PHONE_1].</p><p>Outro.</p>');
 
-    expect(
+    await expect(
       replaceTextCompat(
         el,
         'Hello [PERSON_1], call [PHONE_1].',
         'Hello Jane Doe, call 0431 555 0199.',
       ),
-    ).toBe(true);
+    ).resolves.toBe(true);
     expect(el.textContent).toBe('Intro.Hello Jane Doe, call 0431 555 0199.Outro.');
   });
 
-  it('changes nothing in a rich editor when the inserted text is not there once', () => {
+  it('changes nothing when the selection moved while the editor caught up', async () => {
+    const el = richComposer('<p>Hello [PERSON_1], call [PHONE_1].</p><p>Mine.</p>');
+    const swap = replaceTextCompat(el, 'Hello [PERSON_1], call [PHONE_1].', 'Hello Jane Doe.');
+    window.getSelection()!.selectAllChildren(el.lastElementChild!);
+
+    await expect(swap).resolves.toBe(false);
+    expect(el.textContent).toBe('Hello [PERSON_1], call [PHONE_1].Mine.');
+  });
+
+  it('changes nothing in a rich editor when the inserted text is not there once', async () => {
     const el = richComposer('<p>Something else entirely.</p>');
     const before = el.innerHTML;
 
-    expect(replaceTextCompat(el, INSERTED, ORIGINAL)).toBe(false);
+    await expect(replaceTextCompat(el, INSERTED, ORIGINAL)).resolves.toBe(false);
     expect(el.innerHTML).toBe(before);
   });
 });
@@ -343,7 +403,7 @@ describe.each([
 });
 
 describe('ChatGPT web-mobile captured composer', () => {
-  it('is a form control whose inserted text is found exactly', () => {
+  it('is a form control whose inserted text is found exactly', async () => {
     document.body.innerHTML = readFileSync(
       join(__dirname, '..', 'fixtures', 'site-dom', 'chatgpt-web-mobile.html'),
       'utf8',
@@ -352,7 +412,7 @@ describe('ChatGPT web-mobile captured composer', () => {
     expect(el.tagName).toBe('TEXTAREA');
 
     el.value = INSERTED;
-    expect(replaceTextCompat(el, INSERTED, ORIGINAL)).toBe(true);
+    await expect(replaceTextCompat(el, INSERTED, ORIGINAL)).resolves.toBe(true);
     expect(el.value).toBe(ORIGINAL);
   });
 });

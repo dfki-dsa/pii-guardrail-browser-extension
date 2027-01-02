@@ -5,12 +5,15 @@ body:
   - type: markdown
     attributes:
       value: |
-        Public beta support is limited to Chrome desktop stable on ChatGPT, Claude, and Gemini:
+        Public beta support is limited to Chrome desktop stable on ChatGPT, Claude, Gemini, Microsoft Copilot, Perplexity and Mistral Le Chat:
 
         - chatgpt.com
         - chat.openai.com
         - claude.ai
         - gemini.google.com
+        - copilot.cloud.microsoft
+        - www.perplexity.ai
+        - chat.mistral.ai
 
         Do not paste real personal data, secrets, private prompts, model responses, private documents, screenshots with account details, or confidential logs. Use synthetic or sanitized examples only.
   - type: dropdown
@@ -22,6 +25,9 @@ body:
         - chat.openai.com
         - claude.ai
         - gemini.google.com
+        - copilot.cloud.microsoft
+        - www.perplexity.ai
+        - chat.mistral.ai
     validations:
       required: true
   - type: input

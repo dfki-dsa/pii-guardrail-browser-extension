@@ -470,7 +470,7 @@ export class PasteInterceptor {
     const oldBefore = occurrencesOf(before, oldCore).length;
     const newBefore = occurrencesOf(before, newCore).length;
 
-    if (!replaceTextCompat(target.inputElement, oldText, newText, target.occurrence)) {
+    if (!(await replaceTextCompat(target.inputElement, oldText, newText, target.occurrence))) {
       return false;
     }
 
@@ -514,15 +514,43 @@ export class PasteInterceptor {
     }
 
     this.restoreSelection();
+    const copies = (): number =>
+      occurrencesOf(readComposerText(input), stripIgnorable(text)).length;
+    const before = copies();
     this.adapter.insertText(input, text);
-    this.lastInsert = {
+    const insert = {
       inputElement: input,
       // Taken now, while the caret still sits at the end of what went in.
       occurrence: isTextFormControl(input)
         ? locateInFormControl(input, text)
         : locateAtCaret(input, text),
     };
+    this.lastInsert = insert;
+    if (!isTextFormControl(input) && copies() <= before) {
+      void this.locateOnceShown(insert, text, () => copies() > before);
+    }
     return true;
+  }
+
+  /**
+   * Take the location of an insert again, once the editor shows it.
+   *
+   * Lexical (Perplexity, Copilot) takes inserted text into its own state and
+   * draws it a microtask later. Looked for straight after the insert it is not
+   * there, and a hint saying so would make every later Undo and Review refuse.
+   * The microtask queued here runs after the editor's, before anyone can type;
+   * the longer wait is for an editor that draws with the next frame. If the
+   * text still has not shown up, the first answer stands, and swaps refuse.
+   */
+  private async locateOnceShown(
+    insert: { inputElement: HTMLElement; occurrence: OccurrenceHint | null },
+    text: string,
+    shown: () => boolean,
+  ): Promise<void> {
+    await Promise.resolve();
+    if (!shown()) await editorSettled();
+    if (this.lastInsert !== insert || !shown()) return;
+    insert.occurrence = locateAtCaret(insert.inputElement, text);
   }
 }
 

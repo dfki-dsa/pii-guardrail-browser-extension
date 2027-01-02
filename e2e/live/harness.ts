@@ -15,6 +15,29 @@ export interface ExtensionHarnessOptions {
   recordTrace?: boolean;
 }
 
+export async function configureExtension(
+  serviceWorker: Worker,
+  settings: Partial<Settings>,
+): Promise<void> {
+  await serviceWorker.evaluate(async (patch) => {
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      const initialized = await chrome.storage.local.get(['pg_settings', 'pg_system_check']);
+      if (initialized.pg_settings && initialized.pg_system_check) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    const stored = await chrome.storage.local.get('pg_settings');
+    const current = (stored.pg_settings ?? {}) as Record<string, unknown>;
+    await chrome.storage.local.set({ pg_settings: { ...current, ...patch } });
+
+    const configured = await chrome.storage.local.get('pg_settings');
+    const actual = (configured.pg_settings ?? {}) as Record<string, unknown>;
+    for (const [key, value] of Object.entries(patch)) {
+      if (actual[key] !== value) throw new Error(`Extension setting ${key} did not persist`);
+    }
+  }, settings);
+}
+
 export class ExtensionHarness {
   private constructor(
     readonly context: BrowserContext,
@@ -71,24 +94,8 @@ export class ExtensionHarness {
     }
   }
 
-  async configure(settings: Partial<Settings>): Promise<void> {
-    await this.serviceWorker.evaluate(async (patch) => {
-      const deadline = Date.now() + 20_000;
-      while (Date.now() < deadline) {
-        const initialized = await chrome.storage.local.get(['pg_settings', 'pg_system_check']);
-        if (initialized.pg_settings && initialized.pg_system_check) break;
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      const stored = await chrome.storage.local.get('pg_settings');
-      const current = (stored.pg_settings ?? {}) as Record<string, unknown>;
-      await chrome.storage.local.set({ pg_settings: { ...current, ...patch } });
-
-      const configured = await chrome.storage.local.get('pg_settings');
-      const actual = (configured.pg_settings ?? {}) as Record<string, unknown>;
-      for (const [key, value] of Object.entries(patch)) {
-        if (actual[key] !== value) throw new Error(`Extension setting ${key} did not persist`);
-      }
-    }, settings);
+  configure(settings: Partial<Settings>): Promise<void> {
+    return configureExtension(this.serviceWorker, settings);
   }
 
   async browserVersion(): Promise<string> {

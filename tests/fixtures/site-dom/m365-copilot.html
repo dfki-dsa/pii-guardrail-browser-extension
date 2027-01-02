@@ -1,0 +1,33 @@
+<div class="app">
+  <main>
+    <!-- assistant turn -->
+    <div data-testid="chatQuestion">
+      <span class="visually-hidden">You said:</span>
+      <div data-testid="chatOutput">A synthetic question.</div>
+    </div>
+    <div data-testid="copilot-message-reply-div" dir="auto">
+      <div data-testid="markdown-reply" data-message-type="Chat" dir="auto">
+        <div data-read-aloud-content="">
+          <p>A synthetic reply mentioning [PERSON_1].</p>
+        </div>
+      </div>
+    </div>
+    <!-- composer -->
+    <div data-chat-input-root="">
+      <div data-chat-input-pill="">
+        <div role="group" aria-label="Attached files, 0 items"></div>
+        <span class="fai-EditorInput">
+          <span
+            class="fai-EditorInput__input"
+            role="textbox"
+            contenteditable="true"
+            aria-label="Message Copilot"
+            aria-multiline="true"
+            data-lexical-editor="true"><p><br></p></span>
+        </span>
+        <!-- upload control: the composer's own input sits in its box -->
+        <input type="file" multiple tabindex="-1" data-pg-fixture="file-input">
+      </div>
+    </div>
+  </main>
+</div>

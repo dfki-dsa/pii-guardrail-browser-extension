@@ -2,6 +2,7 @@ import {
   findInFormControl,
   findTextRange,
   normalizeLineEnds,
+  stripIgnorable,
   trimIgnorable,
   type OccurrenceHint,
 } from '../composer-text-range';
@@ -187,6 +188,32 @@ function insertIntoFormControl(
 }
 
 /**
+ * Hand text to a Lexical editor (Perplexity, Copilot) as an input event of
+ * its own kind. `execCommand` works there too, but Lexical then puts the text
+ * into a single line and every line break in it is lost.
+ *
+ * `insertReplacementText` with a data transfer is what a browser sends for a
+ * spelling correction. Not `insertFromPaste`: newer Lexical versions expect a
+ * real paste behind that one and insert nothing. False when the editor did
+ * not take the event, and nothing was inserted.
+ */
+function tryLexicalInsertText(element: HTMLElement, text: string): boolean {
+  if (element.getAttribute('data-lexical-editor') !== 'true') return false;
+  if (typeof DataTransfer !== 'function') return false;
+  const dataTransfer = new DataTransfer();
+  dataTransfer.setData('text/plain', text);
+  const event = new InputEvent('beforeinput', {
+    inputType: 'insertReplacementText',
+    dataTransfer,
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+  });
+  element.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+/**
  * Insert text using execCommand (deprecated but most reliable for contentEditable).
  * Falls back to InputEvent dispatch if execCommand fails.
  */
@@ -210,6 +237,8 @@ export function insertTextCompat(element: HTMLElement, text: string): void {
     selection.removeAllRanges();
     selection.addRange(range);
   }
+
+  if (tryLexicalInsertText(element, text)) return;
 
   // Try execCommand first (works with React/ProseMirror state sync).
   // insertText replaces the current selection (or inserts at caret if collapsed).
@@ -238,6 +267,26 @@ export function insertTextCompat(element: HTMLElement, text: string): void {
   }
 }
 
+/** Upper bound for the wait below, should no `selectionchange` arrive. */
+const SELECTION_NOTICED_MS = 60;
+
+/**
+ * Resolves once the page's editor had the chance to take on a selection set
+ * by script. The browser announces one with `selectionchange`, in a later
+ * task; the extra turn lets every listener of that event finish first.
+ */
+function selectionNoticed(): Promise<void> {
+  return new Promise((resolve) => {
+    const done = (): void => {
+      clearTimeout(timer);
+      document.removeEventListener('selectionchange', done);
+      setTimeout(resolve, 0);
+    };
+    const timer = setTimeout(done, SELECTION_NOTICED_MS);
+    document.addEventListener('selectionchange', done);
+  });
+}
+
 /**
  * Swap text this extension inserted earlier for `newText`.
  *
@@ -253,12 +302,12 @@ export function insertTextCompat(element: HTMLElement, text: string): void {
  * A true return means the swap was attempted, not that the editor kept it.
  * Callers that care — all of them — re-read the composer afterwards.
  */
-export function replaceTextCompat(
+export async function replaceTextCompat(
   element: HTMLElement,
   oldText: string,
   newText: string,
   hint: OccurrenceHint | null = null,
-): boolean {
+): Promise<boolean> {
   if (isTextFormControl(element)) {
     const found = findInFormControl(element.value, oldText, hint);
     if (!found) return false;
@@ -283,6 +332,11 @@ export function replaceTextCompat(
   element.focus();
   selection.removeAllRanges();
   selection.addRange(range);
+  // Lexical inserts at the selection it last heard of, not at the one on the
+  // page. Without this pause the new text would land beside the old.
+  await selectionNoticed();
+  // Whatever happened meanwhile, only the text meant may be overwritten.
+  if (stripIgnorable(selection.toString()) !== stripIgnorable(oldText)) return false;
   // The range excludes whitespace around the old text, so the new text goes
   // in without its own — otherwise each swap would double the surrounding
   // blank lines.

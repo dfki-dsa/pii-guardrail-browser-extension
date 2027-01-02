@@ -6,6 +6,8 @@ const LABELS: Record<ProviderName, RegExp[]> = {
   claude: [/^Accept all cookies$/i],
   // Each run uses a throwaway profile, so accepting Google's cookie consent keeps nothing.
   gemini: [/^I agree$/i, /^Got it$/i, /^Accept all$/i],
+  // The cookie dialog's privacy-preserving choice (seen December 2026).
+  perplexity: [/^Only necessary$/i],
 };
 
 // Confirmations a provider asks for only after New chat is clicked. They are
@@ -14,6 +16,7 @@ const NEW_CHAT_CONFIRMATIONS: Record<ProviderName, RegExp[]> = {
   chatgpt: [/^Clear chat$/i],
   claude: [],
   gemini: [],
+  perplexity: [],
 };
 
 export function knownBlockerLabels(provider: ProviderName): RegExp[] {
