@@ -14,6 +14,7 @@ module.exports = {
   // existing tests don't need a real Svelte renderer.
   moduleNameMapper: {
     '^pdfjs-dist$': '<rootDir>/tests/mocks/pdfjs-stub.ts',
+    '^tesseract\\.js$': '<rootDir>/tests/mocks/tesseract-stub.ts',
     '^svelte$': '<rootDir>/tests/mocks/svelte-stub.ts',
     '^svelte/store$': '<rootDir>/tests/mocks/svelte-store-stub.ts',
     '\\.svelte$': '<rootDir>/tests/mocks/svelte-component-stub.ts',

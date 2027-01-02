@@ -1296,11 +1296,67 @@ describe('FileGuardFlow', () => {
     });
   });
 
-  describe('a Word document is converted to text', () => {
+  describe('a Word document is rewritten in place or converted to text', () => {
     const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-    const docx = (name: string, body: string, extra: Record<string, string> = {}): File =>
+    // Adding an embedded image puts the package outside the Phase 2b allowlist so Phase 2a text export runs.
+    const docx = (name: string, body: string, extra: Record<string, string> = { 'word/media/img.png': 'PNG' }): File =>
       makeFile(name, packageBytes({ 'word/document.xml': wordDocument(body), ...extra }), DOCX);
     const paragraph = (text: string): string => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
+
+    test('an allowlisted .docx is rewritten in place as .docx with metadata stripped', async () => {
+      const h = harness();
+      const original = makeFile(
+        'letter.docx',
+        packageBytes({
+          'docProps/core.xml': '<cp:coreProperties><dc:creator>Author</dc:creator></cp:coreProperties>',
+          'word/document.xml': wordDocument(`<w:p><w:r><w:t>Call </w:t></w:r><w:r><w:t>${SENTINEL}</w:t></w:r></w:p>`),
+        }),
+        DOCX,
+      );
+
+      const done = h.hold([original]);
+      await until(() => shadowOf(REVIEW) !== null, 'the review');
+      const facts = shadowOf(REVIEW)!.querySelector('.pgfr-facts')!.textContent ?? '';
+      expect(facts).toContain('Word document (.docx) — rewritten in place (metadata stripped)');
+      await click(REVIEW, 'pg-file-confirm-btn');
+      await done;
+
+      expect(h.reinject).toHaveBeenCalledTimes(1);
+      const [, files] = h.reinject.mock.calls[0];
+      expect(files[0].name).toBe('letter.docx');
+      expect(files[0].type).toBe(DOCX);
+      const raw = await readText(files[0]);
+      expect(raw).toContain('[PERSON_1]');
+      expect(raw).not.toContain(SENTINEL);
+      expect(raw).not.toContain('Author');
+    });
+
+    test('an allowlisted .docx with all spans deselected still strips docProps metadata on confirm', async () => {
+      const h = harness();
+      const original = makeFile(
+        'letter.docx',
+        packageBytes({
+          'docProps/core.xml': '<cp:coreProperties><dc:creator>Author</dc:creator></cp:coreProperties>',
+          'word/document.xml': wordDocument(`<w:p><w:r><w:t>Call </w:t></w:r><w:r><w:t>${SENTINEL}</w:t></w:r></w:p>`),
+        }),
+        DOCX,
+      );
+
+      const done = h.hold([original]);
+      await until(() => shadowOf(REVIEW) !== null, 'the review');
+      const box = shadowOf(REVIEW)!.querySelector('input[type="checkbox"]') as HTMLInputElement;
+      box.checked = false;
+      box.dispatchEvent(new Event('change', { bubbles: true }));
+      await click(REVIEW, 'pg-file-confirm-btn');
+      await done;
+
+      expect(h.reinject).toHaveBeenCalledTimes(1);
+      const [, files] = h.reinject.mock.calls[0];
+      expect(files[0]).not.toBe(original);
+      expect(files[0].name).toBe('letter.docx');
+      const raw = await readText(files[0]);
+      expect(raw).not.toContain('Author');
+    });
 
     test('with personal data: the page receives the sanitized .md, never the .docx', async () => {
       const h = harness();

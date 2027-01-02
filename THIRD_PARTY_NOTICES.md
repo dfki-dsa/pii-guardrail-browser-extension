@@ -39,6 +39,7 @@ The extension bundles JavaScript dependencies from `package.json` and
 | `long` | `5.3.2` | Apache-2.0 | Integer support used by runtime dependencies. |
 | `tslib` | `2.8.1` | 0BSD | TypeScript helper runtime. |
 | `pdfjs-dist` | `4.10.38` | Apache-2.0 | Browser-side PDF text, annotation, and form-field extraction (`vendor/pdfjs/pdf.worker.min.mjs`, `vendor/pdfjs/cmaps/`). |
+| `tesseract.js` & `tesseract.js-core` | `5.1.1` / `5.1.x` | Apache-2.0 | Local offline OCR for images and scanned PDFs (`vendor/tesseract/`), with Apache-2.0 `tessdata_fast` EU models (`models/ocr/`: `Latin`, `ell`, `bul`). |
 
 Additional transitive runtime packages are recorded in `package-lock.json`.
 If the lockfile changes, this section must be checked against the new runtime

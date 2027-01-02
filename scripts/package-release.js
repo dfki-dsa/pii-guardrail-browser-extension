@@ -13,6 +13,7 @@ const {
 } = require('./extension-packaging');
 const { checkVersion } = require('./version');
 const { assertNoRemoteCode } = require('./check-remote-code');
+const { OCR_ASSETS } = require('./prepare-ocr-assets');
 
 const DEFAULT_VERSION = null;
 const RELEASE_DIR = 'release';
@@ -105,6 +106,16 @@ function assertPreparedReleaseAssets(rootDir) {
   const missingModelAssets = missingPreparedModelAssets(rootDir);
   if (missingModelAssets.length > 0) {
     throw new Error(modelAssetStatusMessage(missingModelAssets));
+  }
+
+  const ocrRoot = path.join(rootDir, 'generated', 'models', 'ocr');
+  const missingOcrAssets = OCR_ASSETS.map((asset) => asset.name).filter(
+    (name) => !fs.existsSync(path.join(ocrRoot, name))
+  );
+  if (missingOcrAssets.length > 0) {
+    throw new Error(
+      `Missing prepared OCR model assets in generated/models/ocr: ${missingOcrAssets.join(', ')}. Run \`npm run prepare:ocr\` before packaging.`
+    );
   }
 }
 
@@ -206,9 +217,9 @@ function createReleasePackage(options = {}) {
 
   if (!skipBuild) {
     runStep('WASM release build', npmCommand(), ['run', 'build:wasm'], { cwd: rootDir });
-    runStep('Extension build with required BardsAI assets', npmCommand(), ['run', 'build:ext'], {
+    runStep('Extension build with required BardsAI and OCR assets', npmCommand(), ['run', 'build:ext'], {
       cwd: rootDir,
-      env: { NER_MODEL_ASSETS_REQUIRED: '1' },
+      env: { NER_MODEL_ASSETS_REQUIRED: '1', OCR_MODEL_ASSETS_REQUIRED: '1' },
     });
   }
 

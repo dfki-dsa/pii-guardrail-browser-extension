@@ -23,8 +23,10 @@ import {
   type UnsupportedFileReason,
 } from '../shared/file-formats';
 import {
+  alignSpansToOcrWords,
   createRuntimeDetect,
   prepareFile,
+  redactPreparedImage,
   sanitizePreparedFile,
   toOutputFile,
   unsupportedReasonText,
@@ -224,21 +226,47 @@ export class FileGuardFlow {
     const images: Array<{ order: number; file: File }> = [];
     const documents: Array<{ order: number; file: File; reason: UnsupportedReason }> = [];
 
-    for (let order = 0; order < held.files.length; order++) {
-      const file = held.files[order];
-      if (order >= MAX_FILE_GUARD_FILES) {
-        documents.push({ order, file, reason: 'too-many' });
-        continue;
+    let prepareCanceled = false;
+    const prepareIndicator =
+      held.files.length > 0
+        ? new ScanningIndicator(theme, () => {
+            prepareCanceled = true;
+          })
+        : null;
+    if (prepareIndicator) prepareIndicator.start();
+    try {
+      const totalToRead = Math.min(held.files.length, MAX_FILE_GUARD_FILES);
+      for (let order = 0; order < held.files.length; order++) {
+        if (prepareCanceled) break;
+        const file = held.files[order];
+        if (order >= MAX_FILE_GUARD_FILES) {
+          documents.push({ order, file, reason: 'too-many' });
+          continue;
+        }
+        prepareIndicator?.setStatus(
+          totalToRead > 1 ? `Reading ${file.name} (${order + 1} of ${totalToRead})` : `Reading ${file.name}`,
+        );
+        let prepared: PrepareResult;
+        try {
+          prepared = await this.prepare(file);
+        } catch {
+          prepared = { kind: 'unsupported', reason: 'binary' };
+        }
+        if (prepareCanceled) break;
+        if (prepared.kind === 'ready') ready.push({ order, file, prepared: prepared.file });
+        else if (prepared.kind === 'image') images.push({ order, file });
+        else documents.push({ order, file, reason: prepared.reason });
       }
-      let prepared: PrepareResult;
-      try {
-        prepared = await this.prepare(file);
-      } catch {
-        prepared = { kind: 'unsupported', reason: 'binary' };
-      }
-      if (prepared.kind === 'ready') ready.push({ order, file, prepared: prepared.file });
-      else if (prepared.kind === 'image') images.push({ order, file });
-      else documents.push({ order, file, reason: prepared.reason });
+    } finally {
+      prepareIndicator?.stop();
+    }
+    if (prepareCanceled) {
+      outcome.notUploaded = [
+        ...(held.containsDirectory ? ['The dropped folder'] : []),
+        ...held.files.map((file) => file.name),
+      ];
+      await this.finish(held, outcome);
+      return;
     }
 
     // --- Files that cannot be reviewed ----------------------------------
@@ -324,16 +352,20 @@ export class FileGuardFlow {
         continue;
       }
 
-      // A converted Office document is always reviewed, even with nothing
-      // found: the user has to see that the text, not the document, goes up.
-      if (scanned.spans.length === 0 && !prepared.convertedFrom) {
-        outcome.upload.push({ order, file });
+      // A converted Office/PDF document or OCR-scanned image is always reviewed,
+      // even with nothing found: OCR can miss handwriting or non-text details.
+      if (scanned.spans.length === 0 && !prepared.convertedFrom && !prepared.imageOcr) {
+        const cleanFile = prepared.officeRewrite
+          ? toOutputFile(prepared, { bytes: prepared.officeRewrite.rebuild([]), filename: prepared.name })
+          : file;
+        outcome.upload.push({ order, file: cleanFile });
         // "Nothing found" means less when Local AI did not take part in every
         // window of the scan; the final notice has to be able to say so.
         (scanned.nerParticipated ? outcome.cleanFull : outcome.cleanPatternOnly).push(prepared.name);
         continue;
       }
 
+      const reviewSpans = alignSpansToOcrWords(prepared, scanned.spans);
       const overlay = new FileReviewOverlay(
         {
           fileName: prepared.name,
@@ -341,9 +373,11 @@ export class FileGuardFlow {
           fallbackPlainText: prepared.doc.fallbackPlainText,
           ...(prepared.doc.fallbackReason ? { fallbackReason: prepared.doc.fallbackReason } : {}),
           ...(prepared.convertedFrom ? { convertedFrom: prepared.convertedFrom } : {}),
+          ...(prepared.officeRewrite ? { rewrittenInPlace: prepared.officeRewrite.sourceFormat } : {}),
+          ...(prepared.imageOcr ? { imageOcr: true } : {}),
           nerParticipated: scanned.nerParticipated,
           segments: prepared.segments,
-          spans: scanned.spans,
+          spans: reviewSpans,
           replacementMode: settings.defaultReplacementMode,
           vaultEnabled: settings.identityVaultEnabled,
           position: { index, total: ready.length },
@@ -379,9 +413,13 @@ export class FileGuardFlow {
         outcome.notUploaded.push(prepared.name);
         continue;
       }
-      // Nothing selected in a converted document still sends the converted
-      // text, never the original package, unless that was the choice made.
-      if (decision.action === 'upload-original' || (decision.spans.length === 0 && !prepared.convertedFrom)) {
+      // Nothing selected in a converted or in-place rewritten Office document
+      // still sends the rebuilt copy (with metadata stripped), never the original,
+      // unless the user explicitly chose "Upload original".
+      if (
+        decision.action === 'upload-original' ||
+        (decision.spans.length === 0 && !prepared.convertedFrom && !prepared.officeRewrite && !prepared.imageOcr)
+      ) {
         outcome.upload.push({ order, file });
         outcome.unreviewed.push(file.name);
         continue;
@@ -498,12 +536,26 @@ export class FileGuardFlow {
         this.deps.commitEntityMap(live);
       }
       for (const output of cleared) {
-        outcome.upload.push({ order: output.entry.order, file: output.file });
-        outcome.sanitized.push(output.file);
+        let uploadFile = output.file;
+        if (output.entry.prepared.imageOcr) {
+          const redacted = await redactPreparedImage(
+            output.entry.prepared,
+            output.entry.approvedSpans,
+            undefined,
+            output.file.name,
+          );
+          if (!redacted.ok) {
+            committed.failed.push({ entry: output.entry, reason: redacted.reason });
+            continue;
+          }
+          uploadFile = toOutputFile(output.entry.prepared, redacted);
+        }
+        outcome.upload.push({ order: output.entry.order, file: uploadFile });
+        outcome.sanitized.push(uploadFile);
         outcome.replacedCount += output.replacedCount;
         for (const token of output.meanings.keys()) outcome.tokens.add(token);
         const source = output.entry.prepared.convertedFrom?.sourceName;
-        if (source) outcome.converted.push(`${source} as ${output.file.name}`);
+        if (source) outcome.converted.push(`${source} as ${uploadFile.name}`);
       }
 
       // Asked only now, with the vault saved: a dialog left open between the
@@ -512,6 +564,19 @@ export class FileGuardFlow {
         await this.askAfterRebuildFailure(entry, reason, outcome);
       }
       for (const clash of committed.clashed) {
+        if (clash.entry.prepared.imageOcr) {
+          const redacted = await redactPreparedImage(
+            clash.entry.prepared,
+            clash.entry.approvedSpans,
+            undefined,
+            clash.file.name,
+          );
+          if (!redacted.ok) {
+            await this.askAfterRebuildFailure(clash.entry, redacted.reason, outcome);
+            continue;
+          }
+          clash.file = toOutputFile(clash.entry.prepared, redacted);
+        }
         await this.askAfterTokenClash(clash, outcome);
       }
     }

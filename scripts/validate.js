@@ -83,8 +83,8 @@ function runReleaseStrictValidation(options = {}) {
   runNpm('Svelte and TypeScript component checks', ['run', 'check:svelte']);
   runNpm('Rust tests', ['run', 'test:rust']);
   runNpm('WASM release build', ['run', 'build:wasm']);
-  runNpm('Extension build with required BardsAI assets', ['run', 'build:ext'], {
-    env: { NER_MODEL_ASSETS_REQUIRED: '1' },
+  runNpm('Extension build with required BardsAI and OCR assets', ['run', 'build:ext'], {
+    env: { NER_MODEL_ASSETS_REQUIRED: '1', OCR_MODEL_ASSETS_REQUIRED: '1' },
   });
   runNpm('Remote code check', ['run', 'check:remote-code']);
 }

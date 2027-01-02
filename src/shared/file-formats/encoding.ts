@@ -8,6 +8,8 @@ export const MAX_FILE_GUARD_FILES = 10;
 export const MAX_OFFICE_GUARD_BYTES = 5 * 1024 * 1024;
 /** Largest PDF read: 5 MiB raw bytes. Its extracted text is still held to `MAX_FILE_GUARD_BYTES`. */
 export const MAX_PDF_GUARD_BYTES = 5 * 1024 * 1024;
+/** Largest raster image read for local OCR: 5 MiB raw bytes. */
+export const MAX_IMAGE_GUARD_BYTES = 5 * 1024 * 1024;
 
 /** Office formats converted to text before review (ADR-0003, Phase 2a). */
 export type OfficeFormat = 'docx' | 'xlsx';
@@ -156,6 +158,28 @@ const IMAGE_EXTENSIONS: ReadonlySet<string> = new Set([
   '.svg',
   '.bmp',
 ]);
+
+const OCR_IMAGE_MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp',
+};
+
+const OCR_IMAGE_MIMES: ReadonlySet<string> = new Set(Object.values(OCR_IMAGE_MIME_BY_EXTENSION));
+
+/** True for raster images supported by local OCR within `MAX_IMAGE_GUARD_BYTES`. */
+export function ocrImageMimeType(file: UploadFileDescriptor): string | null {
+  if (file.size <= 0 || file.size > MAX_IMAGE_GUARD_BYTES) return null;
+  const ext = fileExtension(file.name);
+  if (ext in OCR_IMAGE_MIME_BY_EXTENSION) return OCR_IMAGE_MIME_BY_EXTENSION[ext];
+  if (ext === '' && typeof file.type === 'string') {
+    const lower = file.type.toLowerCase();
+    if (OCR_IMAGE_MIMES.has(lower)) return lower;
+  }
+  return null;
+}
 
 export type UnsupportedFileReason =
   /** A type that is not read: `.doc`, `.docm`, anything unknown. */

@@ -12,7 +12,7 @@
  * `textContent`.
  */
 
-import type { ConvertedSourceFormat } from '../../shared/file-formats/encoding';
+import type { ConvertedSourceFormat, OfficeFormat } from '../../shared/file-formats/encoding';
 import type { FileFormat, Segment, SegmentSpan } from '../../shared/file-formats/types';
 import {
   buildReviewGroups,
@@ -36,6 +36,10 @@ export interface FileReviewModel {
   fallbackReason?: string;
   /** The file is the text an Office or PDF document was converted to; `fileName` is the output name. */
   convertedFrom?: { sourceFormat: ConvertedSourceFormat; sourceName: string };
+  /** The file is an allowlisted Office document being rewritten in place (Phase 2b). */
+  rewrittenInPlace?: OfficeFormat;
+  /** The file is a raster image scanned via local OCR for pixel-box redaction (Phase 4a). */
+  imageOcr?: boolean;
   /** Local AI took part in every window of the scan. */
   nerParticipated: boolean;
   segments: readonly Segment[];
@@ -241,13 +245,17 @@ export function mountFileReview(
     }
     fact(
       'Read as',
-      model.convertedFrom
-        ? `${SOURCE_LABEL[model.convertedFrom.sourceFormat]} — converted to ${FORMAT_LABEL[model.format]}; formatting not kept`
-        : model.fallbackPlainText
-          ? `${FORMAT_LABEL[model.format]} — as plain text; structure not guaranteed`
-          : model.format === 'csv' || model.format === 'json'
-            ? `${FORMAT_LABEL[model.format]} — structured`
-            : FORMAT_LABEL[model.format],
+      model.imageOcr
+        ? 'Image (local OCR) — redacted as PNG; EXIF metadata removed'
+        : model.rewrittenInPlace
+          ? `${SOURCE_LABEL[model.rewrittenInPlace]} — rewritten in place (metadata stripped)`
+          : model.convertedFrom
+            ? `${SOURCE_LABEL[model.convertedFrom.sourceFormat]} — converted to ${FORMAT_LABEL[model.format]}; formatting not kept`
+            : model.fallbackPlainText
+              ? `${FORMAT_LABEL[model.format]} — as plain text; structure not guaranteed`
+              : model.format === 'csv' || model.format === 'json'
+                ? `${FORMAT_LABEL[model.format]} — structured`
+                : FORMAT_LABEL[model.format],
     );
     fact(
       'Checked by',
@@ -257,9 +265,11 @@ export function mountFileReview(
     );
     fact(
       'Replaced with',
-      model.fallbackPlainText || model.replacementMode === 'placeholder'
-        ? 'Typed placeholders, like [PERSON_1]'
-        : 'Synthetic values — realistic stand-ins a reader cannot tell from real data',
+      model.imageOcr
+        ? 'Solid redaction boxes over the text we could read'
+        : model.fallbackPlainText || model.replacementMode === 'placeholder'
+          ? 'Typed placeholders, like [PERSON_1]'
+          : 'Synthetic values — realistic stand-ins a reader cannot tell from real data',
     );
     if (model.vaultEnabled) fact('New identities', String(preview.newIdentities));
     if (preview.typeChanges > 0) {
@@ -272,6 +282,12 @@ export function mountFileReview(
       );
     }
 
+    if (model.imageOcr) {
+      note('Text we could read will be covered with solid boxes and EXIF metadata removed. Handwriting, faces, and non-text details are not covered.');
+    }
+    if (model.rewrittenInPlace) {
+      note('Replaced in the document — document metadata is stripped. Formatting and layout are kept.');
+    }
     if (model.convertedFrom) {
       note(
         model.convertedFrom.sourceFormat === 'pdf'
